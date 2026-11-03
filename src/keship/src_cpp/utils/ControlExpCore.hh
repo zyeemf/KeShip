@@ -75,7 +75,10 @@ public:
   /// 采样 → 算控制量 → 发推力 → 记录。返回本帧是否采到有效位姿。
   bool sample();
 
-  bool fetchPose(double &_x, double &_y, double &_yawDeg) const;
+  /// ★ 2026-11-03（D11-A）：可选输出 z 与 gz entity id —— 供 start() 记录起航位姿，
+  /// 以便 GUI 在多轮扫描的每轮开始前复位（否则第 2 轮起超调恒 N/A）。
+  bool fetchPose(double &_x, double &_y, double &_yawDeg,
+                 double *_z = nullptr, unsigned int *_id = nullptr) const;
 
   bool running() const { return running_; }
   double elapsed() const { return elapsed_; }
@@ -107,6 +110,16 @@ public:
   double lastSpeedObservedMs() const { return speedObsMs_; }
 
   MetricContext context() const;
+
+  /// ★ 2026-11-03（D11-A）：起航位姿（start() 时记录）。
+  /// 供 GUI 在**多轮扫描**的每一轮开始前把船复位回起点 —— 否则第 2 轮起船已在目标航向，
+  /// 超调跨度 span < 2° 恒判 N/A，「参数效应曲线」六轮不可比（实测：首轮 8.04%，第 2 轮 —）。
+  struct StartPose {
+    double x = 0.0, y = 0.0, z = 0.0, yawDeg = 0.0;
+    unsigned int modelId = 0;   ///< gz entity id（0 = 未取到，调用方不要复位）
+  };
+  StartPose startPose() const { return startPose_; }
+
   static ControlMetrics computeMetrics(const std::vector<ControlSample> &_trail,
                                        const MetricContext &_ctx) {
     return ComputeMetrics(_trail, _ctx);
@@ -132,6 +145,7 @@ private:
   double lastSampleSimTime_ = -1.0, planStartSimTime_ = -1.0;
 
   double startX_ = 0.0, startY_ = 0.0, startYaw_ = 0.0;
+  StartPose startPose_;   ///< ★ 2026-11-03（D11-A）：供多轮扫描复位用
   double prevX_ = 0.0, prevY_ = 0.0;
   double anchorX_ = 0.0, anchorY_ = 0.0;   ///< 航迹向估计的锚点（每移动 0.5 m 更新）
   double travelled_ = 0.0;

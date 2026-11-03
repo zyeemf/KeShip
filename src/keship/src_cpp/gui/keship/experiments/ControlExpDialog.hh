@@ -133,6 +133,18 @@ private:
   std::vector<Phase> buildPhases() const;
   void beginPhase(const Phase &_ph);
   void finishPhase();
+  /// ★ 2026-11-03（D11-A）：把船复位回本轮系列的起始位姿（多轮扫描每轮开始时调用）。
+  /// 否则第 2 轮起船已在目标航向，超调 span < 2° 恒判 N/A，「参数效应曲线」六轮不可比。
+  void resetModelToStartPose();
+  /// 系列起始位姿（**只由第 1 轮记录**）。不能直接用 core 的 startPose()：
+  /// 它每轮 start() 都会重记，而 set_pose 是异步的 —— 实测第 2 轮 start() 读到旧快照，
+  /// 把起点污染成上一轮终点（x 0.002 → −17.32 m）。
+  /// 注：本头文件对 ControlExpCore 只有前向声明，故用局部结构体而非其嵌套类型。
+  struct SeriesStartPose {
+    double x = 0.0, y = 0.0, z = 0.0, yawDeg = 0.0;
+    unsigned int modelId = 0;
+  };
+  SeriesStartPose seriesStart_;
   void settleAll();
   void updateReadout();
   void refreshMetrics();

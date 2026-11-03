@@ -10,10 +10,15 @@
 #include "ControlExpDialog.hh"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <functional>
 #include <iostream>
+#include <thread>
+
+#include <gz/msgs/boolean.pb.h>
+#include <gz/msgs/pose.pb.h>
 
 #include <QAbstractItemView>
 #include <QCheckBox>
@@ -815,6 +820,12 @@ std::vector<ControlExpDialog::Phase> ControlExpDialog::buildPhases() const {
 void ControlExpDialog::beginPhase(const Phase &_ph) {
   current_ = _ph;
   sweptValue_ = std::nan("");
+
+  // ★ 2026-11-03（D11-A）：多轮扫描时先把船放回起点，保证每轮都是同一个阶跃。
+  //   根因：ControlExpCore::start() 只读当前位姿、不重置船 ⇒ 第 2 轮起船已在目标航向，
+  //   超调 span < 2° 恒判 N/A（实测首轮 8.04%、第 2 轮 —），六轮不可比。
+  if (phaseIndex_ > 0) resetModelToStartPose();
+
   if (expId_ == "SC-02" && sweepCheck_->isChecked()) {
     const int which = sweepCombo_->currentData().toInt();
     sweptValue_ = (which == 0) ? _ph.params.kp : (which == 1 ? _ph.params.ki : _ph.params.kd);
@@ -837,6 +848,13 @@ void ControlExpDialog::beginPhase(const Phase &_ph) {
     return;
   }
 
+  // ★ 2026-11-03（D11-A）：系列起点只在**第 1 轮**记录一次，后续轮次一律用它复位。
+  //   不能每轮都重记 —— set_pose 异步，start() 可能读到旧快照（实测污染成上一轮终点）。
+  if (phaseIndex_ == 0) {
+    const auto sp0 = core_->startPose();
+    seriesStart_ = SeriesStartPose{sp0.x, sp0.y, sp0.z, sp0.yawDeg, sp0.modelId};
+  }
+
   chart_->clearTrail();
   // 目标线只在「目标本身就是 yaw」的控制律下画（LOS/DP/编队算的是航迹向，画了会误导）
   if (_ph.params.law == keship::ControlLaw::kPidHeading ||
@@ -857,6 +875,48 @@ void ControlExpDialog::beginPhase(const Phase &_ph) {
                             .arg(_ph.seconds, 0, 'f', 0));
   std::cout << "SC: " << expId_.toStdString() << " 开始 " << _ph.label.toStdString()
             << "（law=" << keship::ControlLawKey(_ph.params.law) << "）" << std::endl;
+}
+
+//-----------------------------------------------------------------------------
+/// ★ 2026-11-03（D11-A）：把船复位回本轮系列的起始位姿（由 ControlExpCore::start() 记录）。
+/// 走 gz 的 /world/<world>/set_pose/blocking；失败只记日志、不中断扫描
+/// （宁可这一轮超调 N/A，也不要整场实验崩掉）。
+void ControlExpDialog::resetModelToStartPose() {
+  // 用**系列起点**（第 1 轮记录），不用 core->startPose()（每轮被重记、可能已被污染）
+  SeriesStartPose sp = seriesStart_;
+  if (sp.modelId == 0) {
+    const auto csp = core_->startPose();
+    sp = SeriesStartPose{csp.x, csp.y, csp.z, csp.yawDeg, csp.modelId};
+  }
+  if (sp.modelId == 0) {
+    std::cout << "SC: 复位跳过 —— 未取到模型 entity id" << std::endl;
+    return;
+  }
+
+  gz::msgs::Pose req;
+  req.set_id(sp.modelId);
+  req.mutable_position()->set_x(sp.x);
+  req.mutable_position()->set_y(sp.y);
+  req.mutable_position()->set_z(sp.z);
+  const double half = sp.yawDeg * keship::kDeg2Rad * 0.5;
+  req.mutable_orientation()->set_x(0.0);
+  req.mutable_orientation()->set_y(0.0);
+  req.mutable_orientation()->set_z(std::sin(half));
+  req.mutable_orientation()->set_w(std::cos(half));
+
+  gz::msgs::Boolean rep;
+  bool result = false;
+  const std::string svc = "/world/" + worldName_ + "/set_pose/blocking";
+  const bool ok = node_.Request(svc, req, 2000, rep, result) && result && rep.data();
+
+  // ★ 必须等位姿订阅刷新：pose/info 是异步话题，服务返回 ≠ 快照已更新。
+  //   实测不等时，紧接着的 core_->start() 读到旧快照（船仍在上一轮终点 −17.32 m），
+  //   把「起点」记成上一轮终点 ⇒ 下一轮复位到错误位置。
+  if (ok) std::this_thread::sleep_for(std::chrono::milliseconds(400));
+
+  std::cout << "SC: " << (ok ? "已复位到起航位姿" : "复位失败")
+            << "（x=" << sp.x << ", y=" << sp.y << ", z=" << sp.z
+            << ", yaw=" << sp.yawDeg << "°, id=" << sp.modelId << "）" << std::endl;
 }
 
 void ControlExpDialog::finishPhase() {
@@ -1020,8 +1080,17 @@ void ControlExpDialog::refreshMetrics() {
                     (std::strcmp(f.key, "overshootPct") == 0 ||
                      std::strcmp(f.key, "settlingTimeS") == 0 ||
                      std::strcmp(f.key, "arrivalRate") == 0);
-    txt += QStringLiteral("\n  %1 = %2").arg(QString::fromUtf8(f.cn))
-               .arg(na ? QStringLiteral("—") : Fmt(v, f.dec));
+    QString cell = na ? QStringLiteral("—") : Fmt(v, f.dec);
+    // ★ 2026-11-03（D11-B）：超调为「—」时把原因写在后面 —— 否则学生只能猜。
+    //   两种原因完全不同：① 本模式根本没有阶跃超调这个物理量；
+    //   ② 有，但本轮船已在目标航向（跨度 < 2°，分母趋零）。
+    if (na && std::strcmp(f.key, "overshootPct") == 0) {
+      if (current_.params.law != keship::ControlLaw::kPidHeading)
+        cell += QStringLiteral("（本模式目标随时间变化，无阶跃超调）");
+      else
+        cell += QStringLiteral("（船已在目标航向，跨度<2°）");
+    }
+    txt += QStringLiteral("\n  %1 = %2").arg(QString::fromUtf8(f.cn)).arg(cell);
   }
   metricsLabel_->setText(txt);
 
