@@ -1001,6 +1001,16 @@ void IncliningExperimentDialog::onClearAll()
   std::cout << "HS-04: 已清除全部数据" << std::endl;
 }
 
+//-----------------------------------------------------------------------------
+/// ★ 2026-11-04（P1 台架入口）：设压载位置并下发，走与「移动压载」按钮相同的
+/// commitMove（保证 y / 判稳 / 下发 / 面板四者一致）。
+bool IncliningExperimentDialog::setBallastYForTest(double _y)
+{
+  if (!spawned_) return false;
+  commitMove(_y);
+  return true;
+}
+
 void IncliningExperimentDialog::onUpdatePose()
 {
   double heel;

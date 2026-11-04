@@ -311,6 +311,7 @@ int main(int _argc, char **_argv)
   std::vector<Action> actions;
   QString injectFile;
   QString importPath;    ///< --import：直调 importFrom/importSd04/...（不弹文件框）
+  QString hs04Spec;      ///< --hs04-sample：HS-04 多组采样（P1 判别实验）
   QString importPath2;   ///< --import2：第二个上游（HS-08 / SD-07 用）
   QString exportPath;    ///< --export：直调 exportTo（不弹文件框）
 
@@ -336,6 +337,11 @@ int main(int _argc, char **_argv)
       // ★ 2026-11-03（D11 配套）：勾选 QCheckBox。此前驱动只能点按钮，
       //   像 SC-02「启用参数扫描」这类开关无法无头打开 ⇒ sweep 场景测不到。
       actions.push_back({'K', 0, 0.0, _argv[++i]});
+    } else if (std::strcmp(a, "--hs04-sample") == 0 && i + 1 < _argc) {
+      // ★ 2026-11-04（P1 配套）：HS-04 多组采样。格式 "y1:ms1,y2:ms2,..."，
+      //   逐组「设压载 → 等稳 ms → 打印 φ」。此前 --result 只在退出前输出一次，
+      //   而 P1 的判别实验需要在同一会话内反复采样（驳船随析构被删，跨进程续不上）。
+      hs04Spec = QString::fromLocal8Bit(_argv[++i]);
     } else if (std::strcmp(a, "--wait") == 0 && i + 1 < _argc) {
       waitMs = std::atoi(_argv[++i]);
     } else if (std::strcmp(a, "--pause") == 0 && i + 1 < _argc) {
@@ -501,6 +507,29 @@ int main(int _argc, char **_argv)
         std::printf("CHECKED\t%s\n", a.text.c_str());
       }
       std::fflush(stdout);
+    }
+  }
+
+  // ---- HS-04 多组采样（P1 判别实验）：逐组「设压载 → 等稳 → 打印 φ」----
+  if (!hs04Spec.isEmpty()) {
+    if (auto *hs = qobject_cast<IncliningExperimentDialog *>(dlg)) {
+      const QStringList items = hs04Spec.split(',', Qt::SkipEmptyParts);
+      for (const QString &item : items) {
+        const QStringList kv = item.split(':');
+        const double y = kv.value(0).toDouble();
+        const int ms = (kv.size() > 1) ? kv.at(1).toInt() : 15000;
+        if (!hs->setBallastYForTest(y)) {
+          std::printf("SAMPLE\tFAIL\t未生成驳船（先 --click 生成驳船 + 压载块）\n");
+          break;
+        }
+        Pump(app, ms);
+        // SAMPLE <压载y> <横倾角°> <是否判稳> <已记录组数>
+        std::printf("SAMPLE\t%.4f\t%.4f\t%d\t%d\n", y, hs->heelDegForTest(),
+                    hs->quiescentForTest() ? 1 : 0, hs->recordedCountForTest());
+        std::fflush(stdout);
+      }
+    } else {
+      std::printf("SAMPLE\tFAIL\t该实验不是 HS-04\n");
     }
   }
 

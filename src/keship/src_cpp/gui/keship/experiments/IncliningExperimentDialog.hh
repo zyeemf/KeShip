@@ -80,6 +80,19 @@ public:
 
   ~IncliningExperimentDialog() override;
 
+  // ── ★ 2026-11-04（P1 台架入口）：无交互多组采样 ─────────────────────────
+  // 为什么需要：P1（GM 偏低 17~20%）的判别实验要在**同一仿真会话内**反复
+  // 「设压载 → 等稳 → 读 φ」，而 --result 只在进程退出前输出一次、驳船随对话框
+  // 析构被删除 ⇒ 跨进程无法续用。故提供下面三个只读/只写的窄接口。
+  /// 设压载横向位置并立即下发（等价于「移动压载」按钮；未生成驳船时返回 false）
+  bool setBallastYForTest(double _y);
+  /// 当前横倾角（度）
+  double heelDegForTest() const { return currentHeelDeg_; }
+  /// 是否已判稳（15 帧 × |Δφ| < 0.05°）
+  bool quiescentForTest() const { return quiescent_; }
+  /// 已记录的组数
+  int recordedCountForTest() const { return static_cast<int>(recordedData_.size()); }
+
 private slots:
   void onSpawn();
   /// ★ 2026-10-29（D5）：压载位置控件由 QSlider 改为 QDoubleSpinBox ——
