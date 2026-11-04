@@ -18,6 +18,7 @@
 
 #include <memory>
 #include <mutex>
+#include <deque>
 #include <vector>
 #include <string>
 
@@ -197,6 +198,13 @@ private:
   double lastHeelDeg_ = 0.0;
   int settleCounter_ = 0;
   bool quiescent_ = false;
+  /// ★ 2026-11-04（P1-A）：判稳改用 **5 s 滑动窗口**。
+  /// 原判据「15 帧 × |Δφ|<0.05°」只有 0.5 s（定时器 33 ms/帧），在慢衰减横摇上会误判：
+  /// 实测 y=+0.1 时 15 s 读数 −1.1675°、30 s 才进稳态 −1.064°，读数偏大 9.3% ⇒ GM 偏低 8.9%。
+  /// 也不能只收紧「每帧变化」阈值 —— 慢衰减时每帧变化本就 <0.01°，照样误判。
+  /// 故改看「最近 5 s 内 φ 的极差」：衰减段 5 s 变化约 0.039°（>0.01 ⇒ 判不稳），
+  /// 稳态 ±0.004°（<0.01 ⇒ 判稳）。
+  std::deque<double> heelHistory_;   ///< 最近 5 s 的 φ（33 ms/帧 ⇒ 151 点）
 
   static constexpr double kWeightForce = 1000.0;
   static constexpr double kWeightMass = 102.0;
