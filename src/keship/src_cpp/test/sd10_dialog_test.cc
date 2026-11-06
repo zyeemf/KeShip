@@ -22,6 +22,7 @@
 #include <QJsonObject>
 #include <QPainter>
 #include <QPlainTextEdit>
+#include <QSpinBox>
 #include <QTextBrowser>
 #include <QTextDocument>
 #include <QUrl>
@@ -129,6 +130,16 @@ int main(int argc, char **argv)
   QApplication app(argc, argv);
 
   OffsetsHullDialog dlg;
+
+  // 界面网格框现在是判据输入（P-13）：喂入更密的型值表时，必须先把界面
+  // Nx/Nz 设成同一口径，否则会被「网格不一致」正确拦下。
+  auto setGrid = [&dlg](int nx, int nz) {
+    const auto spins = dlg.findChildren<QSpinBox *>();
+    if (spins.size() >= 2) {
+      spins[0]->setValue(nx);
+      spins[1]->setValue(nz);
+    }
+  };
 
   // ① 构造与模板
   check(true, "对话框可构造（offscreen）");
@@ -270,6 +281,9 @@ int main(int argc, char **argv)
       dlg.setFamilyIndex(fam);
       const auto spec = SpecOf(fam, L, B, D, 500.0);
       keship::ShipHullGenerator g(spec);
+      // ShipHullGenerator 默认生成 41 站 x 21 水线；界面网格框必须同步。
+      setGrid(static_cast<int>(g.lines().stations.size()) - 1,
+              static_cast<int>(g.lines().waterlines.size()) - 1);
       const std::string csv = LinesToCsv(g.lines());
       std::string err;
       const bool ok = dlg.applyCsvText(QString::fromStdString(csv), &err);
@@ -283,6 +297,7 @@ int main(int argc, char **argv)
                   std::to_string(dErr) + "% < 2%");
       }
     }
+    setGrid(20, 10);          // 复位到默认网格，供 ⑦ 使用
     dlg.setFamilyIndex(0);   // 复位
   }
 
@@ -318,6 +333,9 @@ int main(int argc, char **argv)
       dlg.setFamilyIndex(c.idx);
       const auto spec = keship::ShipHullSpec::WigleyDoc(L, B, D, c.cm909, 500.0);
       keship::ShipHullGenerator g(spec);
+      // 同上：资料族也是 41x21 密网格，界面网格框同步后再导入。
+      setGrid(static_cast<int>(g.lines().stations.size()) - 1,
+              static_cast<int>(g.lines().waterlines.size()) - 1);
       const std::string csv = LinesToCsv(g.lines());
       std::string err;
       const bool ok = dlg.applyCsvText(QString::fromStdString(csv), &err);
@@ -336,6 +354,7 @@ int main(int argc, char **argv)
                   std::to_string(v2) + " ≈ " + std::to_string(ref));
       }
     }
+    setGrid(20, 10);
     dlg.setFamilyIndex(0);
   }
 

@@ -40,6 +40,8 @@
 #include "../shared/ExpDeliverable.hh"
 #include "../shared/StudentCodeRunner.hh"
 #include "Sd10EquationSvg.hh"
+// 实验指导书：由 tools/gen_sd10_guide.py 从学生版 md 生成，禁止手改。
+#include "Sd10GuideHtml.hh"
 
 namespace {
 constexpr double kWaterDensity = 1000.0;
@@ -70,37 +72,27 @@ const char *kPyTemplate = R"PY(# SD-10 型值表生成 —— 补全公式后点
 L, B, D = 6.0, 1.5, 1.0
 Nx, Nz = 20, 10          # 平台要求 Nx >= 20, Nz >= 10
 
-for i in range(Nx + 1):
-    x = L * i / Nx
-    for j in range(Nz + 1):
-        z = -D * j / Nz                  # z: 0(水线) -> -D(龙骨)
-        # ==== 在此实现 Wigley 半宽公式 ====
-        # xi = 2*x/L - 1,  zeta = -z/D
-        # halfBreadth = B/2 * (1 - xi*xi) * (1 - zeta*zeta)
-        halfBreadth = 0.0
-        print("%.6f,%.6f,%.6f" % (x, z, halfBreadth))
+# 此处开始补全你的代码
+# 打印一个型值点的示例：
+# x, z, halfBreadth = 1, 2, 3
+# print("%.6f,%.6f,%.6f" % (x, z, halfBreadth))
 )PY";
 
 const char *kCTemplate = R"C(/* SD-10 型值表生成 —— 补全公式后点「运行」
-   输出约定：每行一个型值点，格式 x,z,halfBreadth（逗号分隔，单位 m）
-             只打印右舷（halfBreadth >= 0），左舷由平台镜像；行序不限 */
+输出约定：每行一个型值点，格式 x,z,halfBreadth（逗号分隔，单位 m）
+只打印右舷（halfBreadth >= 0），左舷由平台镜像；行序不限 */
 #include <stdio.h>
 int main(void)
 {
-    double L = 6.0, B = 1.5, D = 1.0;
-    int Nx = 20, Nz = 10;        /* 平台要求 Nx >= 20, Nz >= 10 */
-    for (int i = 0; i <= Nx; i++) {
-        double x = L * i / Nx;
-        for (int j = 0; j <= Nz; j++) {
-            double z = -D * j / Nz;          /* z: 0(水线) -> -D(龙骨) */
-            /* ==== 在此实现 Wigley 半宽公式 ====
-               xi = 2*x/L - 1,  zeta = -z/D
-               halfBreadth = B/2 * (1 - xi*xi) * (1 - zeta*zeta) */
-            double halfBreadth = 0.0;
-            printf("%.6f,%.6f,%.6f\n", x, z, halfBreadth);
-        }
-    }
-    return 0;
+double L = 6.0, B = 1.5, D = 1.0;
+int Nx = 20, Nz = 10;        /* 平台要求 Nx >= 20, Nz >= 10 */
+double x, z, halfBreadth;
+// 此处开始补全你的代码
+/*  打印一个型值点的示例
+x=1; z=2; halfBreadth=3;
+printf("%.6f,%.6f,%.6f\n", x, z, halfBreadth);
+*/
+return 0;
 }
 )C";
 }  // namespace
@@ -121,6 +113,14 @@ void OffsetsHullDialog::buildUi()
   resize(1080, 720);
 
   auto *root = new QVBoxLayout(this);
+
+  // 实验指导书入口放在对话框最顶端，学生一打开就能看到（张老师 11-06 要求）。
+  auto *guideRow = new QHBoxLayout();
+  auto *guideBtn = new QPushButton("实验指导书…", this);
+  guideBtn->setToolTip("在 KeShip 内查看本实验完整指导书：原理、步骤、验收线、附录");
+  guideRow->addWidget(guideBtn);
+  guideRow->addStretch();
+  root->addLayout(guideRow);
 
   auto *intro = new QLabel(
       "<b>实验目的：</b>自己编程算出船体型值点，由平台据此造出一条<b>真能浮起来</b>的船。<br>"
@@ -271,6 +271,11 @@ void OffsetsHullDialog::buildUi()
   connect(spawnBtn_, &QPushButton::clicked, this, &OffsetsHullDialog::onSpawn);
   connect(exportBtn_, &QPushButton::clicked, this, &OffsetsHullDialog::onExport);
   connect(helpBtn, &QPushButton::clicked, this, &OffsetsHullDialog::onShowFamilyHelp);
+  connect(guideBtn, &QPushButton::clicked, this, &OffsetsHullDialog::onShowGuide);
+  connect(nxSpin_, QOverload<int>::of(&QSpinBox::valueChanged),
+          this, &OffsetsHullDialog::onGridChanged);
+  connect(nzSpin_, QOverload<int>::of(&QSpinBox::valueChanged),
+          this, &OffsetsHullDialog::onGridChanged);
   connect(familyCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
           [this](int) { if (hull_) { rebuildSpec(); } showReport(); });
 }
@@ -278,12 +283,49 @@ void OffsetsHullDialog::buildUi()
 //-----------------------------------------------------------------------------
 QString OffsetsHullDialog::buildTemplate() const
 {
-  return QString::fromUtf8(pythonRadio_->isChecked() ? kPyTemplate : kCTemplate);
+  QString t = QString::fromUtf8(pythonRadio_->isChecked() ? kPyTemplate : kCTemplate);
+  // P-13：界面「站位数 Nx / 水线数 Nz」是实验参数，必须写进给学生的代码模板，
+  // 否则改界面框对程序输出毫无影响。此处只替换模板里的常量行，不改学生已写的代码。
+  const int nx = nxSpin_ ? nxSpin_->value() : 20;
+  const int nz = nzSpin_ ? nzSpin_->value() : 10;
+  if (pythonRadio_->isChecked()) {
+    t.replace("Nx, Nz = 20, 10",
+              QString("Nx, Nz = %1, %2").arg(nx).arg(nz));
+  } else {
+    t.replace("int Nx = 20, Nz = 10;",
+              QString("int Nx = %1, Nz = %2;").arg(nx).arg(nz));
+  }
+  return t;
 }
 
 void OffsetsHullDialog::onResetTemplate()
 {
-  if (codeEdit_) codeEdit_->setPlainText(buildTemplate());
+  if (!codeEdit_) return;
+  lastTemplate_ = buildTemplate();
+  codeEdit_->setPlainText(lastTemplate_);
+}
+
+void OffsetsHullDialog::onGridChanged()
+{
+  if (!codeEdit_) return;
+  const int nx = nxSpin_ ? nxSpin_->value() : 20;
+  const int nz = nzSpin_ ? nzSpin_->value() : 10;
+  const QString cur = codeEdit_->toPlainText();
+  if (cur.trimmed().isEmpty() || cur == lastTemplate_) {
+    // 学生还没动代码：直接刷新模板，界面值即时生效。
+    onResetTemplate();
+    if (logEdit_)
+      logEdit_->setPlainText(
+          QString("网格已改为 Nx=%1, Nz=%2：模板常量已同步，请补全代码后点「运行代码」。")
+              .arg(nx).arg(nz));
+  } else {
+    // 学生已经写过代码：绝不覆盖，明确告知要两处一致。
+    if (logEdit_)
+      logEdit_->setPlainText(
+          QString("网格已改为 Nx=%1, Nz=%2。你已修改代码，模板未被覆盖；\n"
+                  "请把代码里的 Nx/Nz 改成与界面一致（或点「重置模板」后重写），再点「运行代码」。")
+              .arg(nx).arg(nz));
+  }
 }
 
 void OffsetsHullDialog::onLanguageChanged()
@@ -369,6 +411,27 @@ bool OffsetsHullDialog::applyCsvText(const QString &_csv, std::string *_err)
   if (docCoordsCheck_ && docCoordsCheck_->isChecked())
     ConvertDocCoordsToPlatform(d, L, B, D);   ///< 资料坐标 → 平台坐标
 
+  // P-13：界面网格框现在是判据输入。学生代码里的 Nx/Nz 与界面不一致时，
+  // 必须明确报错，不能让学生以为「改了框却没效果」是平台坏了。
+  const int wantStations = (nxSpin_ ? nxSpin_->value() : 20) + 1;
+  const int wantWaterlines = (nzSpin_ ? nzSpin_->value() : 10) + 1;
+  if (static_cast<int>(d.stations.size()) != wantStations ||
+      static_cast<int>(d.waterlines.size()) != wantWaterlines) {
+    report_ = keship::OffsetsReport{};
+    report_.errors.push_back(
+        "网格不一致：界面设定应为 " + std::to_string(wantStations) + " 站 x " +
+        std::to_string(wantWaterlines) + " 水线；你的程序输出 " +
+        std::to_string(d.stations.size()) + " 站 x " +
+        std::to_string(d.waterlines.size()) + " 水线。"
+        "请把代码里的 Nx/Nz 改成与界面一致（或改界面框后点「重置模板」），再运行。");
+    lines_ = keship::LinesData{};
+    hull_.reset();
+    fillTable();
+    showReport();
+    if (_err) *_err = report_.errors.front();
+    return false;
+  }
+
   lines_ = d;
   report_ = keship::ValidateOffsets(d, L, B, D, familyVolume());
 
@@ -435,21 +498,20 @@ void OffsetsHullDialog::showReport()
              .arg(report_.volumeErrPct, 0, 'f', 3);
   }
 
+  // 报告区是 QLabel + setText（纯文本）；原实现塞了 <span>/<ul> 标签，
+  // 标签会被原样显示成乱码。统一用纯文本 + \n 换行。
   if (report_.ok) {
-    s += QStringLiteral("<span style='color:#1a7f37;'>校验通过</span>");
+    s += QStringLiteral("校验通过");
   } else if (report_.errors.empty()) {
     // 还没运行代码 / 未提交型值表 —— 不是"未通过"，别用错误色吓人
-    s += QStringLiteral("<span style='color:#8a6d3b;'>待运行代码：尚未提交型值表</span>");
+    s += QStringLiteral("待运行代码：尚未提交型值表");
   } else {
-    s += QStringLiteral("<span style='color:#b42318;'>校验未通过（%1 条）</span><ul>")
-             .arg(report_.errors.size());
+    s += QStringLiteral("校验未通过（%1 条）\n").arg(report_.errors.size());
     for (const auto &e : report_.errors)
-      s += "<li>" + QString::fromStdString(e) + "</li>";
-    s += "</ul>";
+      s += "  · " + QString::fromStdString(e) + "\n";
   }
   for (const auto &w : report_.warnings)
-    s += QStringLiteral("<div style='color:#8a6d3b;'>提示：%1</div>")
-             .arg(QString::fromStdString(w));
+    s += QStringLiteral("提示：%1\n").arg(QString::fromStdString(w));
 
   reportLabel_->setText(s);
 
@@ -815,6 +877,55 @@ void OffsetsHullDialog::onShowFamilyHelp()
 }
 
 //-----------------------------------------------------------------------------
+// 实验指导书（P-11）：与「船型说明…」同一套 gz GUI 内自渲染做法，
+// 不写临时文件、不调外部浏览器、非模态 show() 以免阻塞驱动定时器。
+// 公式/插图资源由生成器在生成期抽成 kGuideSvgs[]，这里只需 addResource。
+void OffsetsHullDialog::onShowGuide()
+{
+  auto *dlg = new QDialog(this);
+  dlg->setAttribute(Qt::WA_DeleteOnClose);
+  dlg->setWindowTitle("实验指导书 · SD-10 型值表编程生成可浮船型");
+  dlg->resize(1000, 760);
+  auto *lay = new QVBoxLayout(dlg);
+  lay->setContentsMargins(0, 0, 0, 0);
+
+  auto *view = new QTextBrowser(dlg);
+  view->setOpenExternalLinks(false);
+  lay->addWidget(view);
+
+  QTextDocument *doc = view->document();
+  doc->setDefaultFont(QFont(QStringLiteral("Sans Serif"), 10));
+
+  const QString html = QString::fromUtf8(keship::sd10_guide::kGuideHtml);
+  QString out = html;
+  const QRegularExpression styleRe(
+      QStringLiteral("<style[^>]*>(.*?)</style>"),
+      QRegularExpression::DotMatchesEverythingOption);
+  const QRegularExpressionMatch sm = styleRe.match(html);
+  if (sm.hasMatch()) {
+    doc->setDefaultStyleSheet(sm.captured(1));
+    out.remove(sm.capturedStart(), sm.capturedLength());
+  }
+
+  int loaded = 0, failed = 0;
+  for (std::size_t i = 0; i < keship::sd10_guide::kGuideSvgCount; ++i) {
+    const auto &r = keship::sd10_guide::kGuideSvgs[i];
+    const QImage img = QImage::fromData(QByteArray(r.svg), "SVG");
+    if (img.isNull()) {
+      ++failed;
+      continue;
+    }
+    doc->addResource(QTextDocument::ImageResource,
+                     QUrl(QString::fromUtf8(r.url)), img);
+    ++loaded;
+  }
+  doc->setHtml(out);
+  view->moveCursor(QTextCursor::Start);
+  dlg->show();
+  std::fprintf(stderr, "[SD-10] 实验指导书：资源 %d/%zu 加载，失败 %d\n",
+               loaded, keship::sd10_guide::kGuideSvgCount, failed);
+}
+
 bool OffsetsHullDialog::exportTo(const QString &_path, std::string *_err)
 {
   if (!hull_) {

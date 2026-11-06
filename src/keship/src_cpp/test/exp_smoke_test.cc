@@ -27,6 +27,8 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDoubleSpinBox>
+#include <QSpinBox>
+#include <QPlainTextEdit>
 #include <QElapsedTimer>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -171,6 +173,12 @@ void PrintUi(QDialog *_dlg)
     const QString t = e->toPlainText().trimmed();
     if (!t.isEmpty())
       std::printf("X\t%s\n", t.left(200).replace("\n", " ").toUtf8().constData());
+  }
+  // 学生代码编辑器是 QPlainTextEdit（不是 QTextEdit 子类），此前 --dump 看不到它。
+  for (auto *e : _dlg->findChildren<QPlainTextEdit *>()) {
+    const QString s = e->toPlainText().trimmed();
+    if (!s.isEmpty())
+      std::printf("P\t%s\n", s.left(400).replace("\n", " ").toUtf8().constData());
   }
   std::fflush(stdout);
 }
@@ -353,6 +361,13 @@ int main(int _argc, char **_argv)
       const double val = std::atof(_argv[i + 2]);
       i += 2;
       actions.push_back({'S', idx, val, ""});
+    } else if (std::strcmp(a, "--int-spin") == 0 && i + 2 < _argc) {
+      // QSpinBox（整数输入框）与 QDoubleSpinBox 是兄弟类，--spin 覆盖不到；
+      // SD-10 的 Nx/Nz 就是 QSpinBox，补一个独立动作，不改变 --spin 的索引语义。
+      const int idx = std::atoi(_argv[i + 1]);
+      const double val = std::atof(_argv[i + 2]);
+      i += 2;
+      actions.push_back({'I', idx, val, ""});
     } else if (std::strcmp(a, "--combo") == 0 && i + 2 < _argc) {
       const int idx = std::atoi(_argv[i + 1]);
       const std::string text = _argv[i + 2];
@@ -364,7 +379,7 @@ int main(int _argc, char **_argv)
   if (exp.empty()) {
     std::printf(
         "usage: exp_smoke_test --exp <EXP-ID> [--dump] [--result] "
-        "[--spin i v]... [--combo i text]... [--click text]... [--pause ms]... "
+        "[--spin i v]... [--int-spin i v]... [--combo i text]... [--click text]... [--pause ms]... "
         "[--wait ms] [--file p] [--import p] [--import2 p] [--export p]\n"
         "  动作（--spin/--combo/--click/--pause）按命令行顺序执行；"
         "--wait 是每次 --click 后的默认等待；--dump 快照在动作执行前\n");
@@ -428,6 +443,44 @@ int main(int _argc, char **_argv)
               dlg->width(), dlg->height());
   std::fflush(stdout);
 
+  // ---- ★ 2026-11-04（SD-10 试点）：勾选类动作必须在无交互导入之前执行 ----
+  //   ConvertDocCoordsToPlatform() 在解析那一刻（TryImport 内）就读 docCoordsCheck_，
+  //   而原先所有 --check 属于 actions、排在 import 之后 ⇒ 勾选态永远赶不上坐标换算，
+  //   资料坐标分支从未被覆盖。见 doc/SL-03/复核/17_SD10坐标勾选分支_20261104.md §四。
+  const auto earlyIntSpins = dlg->findChildren<QSpinBox *>();
+  for (const auto &a : actions) {
+    if (a.kind == 'I') {
+      // 整数输入框（SD-10 的 Nx/Nz）同样改变解析口径：必须在导入之前设定，
+      // 否则网格一致性校验读到的仍是旧值，分支永远覆盖不到。
+      if (a.idx < 0 || a.idx >= static_cast<int>(earlyIntSpins.size())) {
+        std::printf("NOINTSPIN %d\n", a.idx);
+      } else {
+        auto *sp = earlyIntSpins[static_cast<size_t>(a.idx)];
+        sp->setValue(static_cast<int>(a.val));
+        Pump(app, waitMs);
+        std::printf("INTSPIN\t%d\t%d\t(before import)\n", a.idx, sp->value());
+      }
+      std::fflush(stdout);
+      continue;
+    }
+    if (a.kind != 'K') continue;
+    QCheckBox *hit = nullptr;
+    for (auto *c : dlg->findChildren<QCheckBox *>()) {
+      if (c->text().contains(QString::fromStdString(a.text), Qt::CaseInsensitive)) {
+        hit = c;
+        break;
+      }
+    }
+    if (!hit) {
+      std::printf("NOCHECK\t%s\n", a.text.c_str());
+    } else {
+      hit->setChecked(true);
+      Pump(app, waitMs);
+      std::printf("CHECKED\t%s\n", a.text.c_str());
+    }
+    std::fflush(stdout);
+  }
+
   // ---- 无交互导入（D1）：不弹 QFileDialog，直调对话框的 public 入口 ----
   if (!importPath.isEmpty()) {
     const bool ok = TryImport(dlg, importPath, importPath2);
@@ -453,6 +506,9 @@ int main(int _argc, char **_argv)
         Pump(app, 300);
       }
       std::fflush(stdout);
+    } else if (a.kind == 'I') {
+      // 已在 TryImport() 之前统一处理，此处跳过以免重复设置。
+      continue;
     } else if (a.kind == 'O') {
       if (a.idx < 0 || a.idx >= static_cast<int>(comboList.size())) {
         std::printf("NOCOMBO %d\n", a.idx);
@@ -492,22 +548,10 @@ int main(int _argc, char **_argv)
       std::printf("PAUSE\t%d\n", static_cast<int>(a.val));
       std::fflush(stdout);
     } else if (a.kind == 'K') {
-      QCheckBox *hit = nullptr;
-      for (auto *c : dlg->findChildren<QCheckBox *>()) {
-        if (c->text().contains(QString::fromStdString(a.text), Qt::CaseInsensitive)) {
-          hit = c;
-          break;
-        }
-      }
-      if (!hit) {
-        std::printf("NOCHECK\t%s\n", a.text.c_str());
-      } else {
-        hit->setChecked(true);
-        Pump(app, waitMs);
-        std::printf("CHECKED\t%s\n", a.text.c_str());
-      }
-      std::fflush(stdout);
+      // 已在 TryImport() 之前统一处理，此处跳过以免重复勾选。
+      continue;
     }
+
   }
 
   // ---- HS-04 多组采样（P1 判别实验）：逐组「设压载 → 等稳 → 打印 φ」----
