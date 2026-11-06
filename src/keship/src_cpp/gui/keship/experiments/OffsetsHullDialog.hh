@@ -83,6 +83,8 @@ private slots:
   void onSpawn();
   void onExport();
   void onShowFamilyHelp();
+  void onShowGuide();
+  void onGridChanged();
 
 private:
   void buildUi();
@@ -108,6 +110,8 @@ private:
   QRadioButton *cRadio_ = nullptr;
   QPlainTextEdit *codeEdit_ = nullptr;
   QPlainTextEdit *logEdit_ = nullptr;
+  /// 最近一次下发的模板原文；用于判断学生是否已改过代码，避免改网格时覆盖其工作
+  QString lastTemplate_;
 
   // === 输出 ===
   QTableWidget *table_ = nullptr;

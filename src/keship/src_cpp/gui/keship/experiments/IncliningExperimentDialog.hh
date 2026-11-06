@@ -18,6 +18,7 @@
 
 #include <memory>
 #include <mutex>
+#include <deque>
 #include <vector>
 #include <string>
 
@@ -79,6 +80,19 @@ public:
       QWidget *_parent = nullptr);
 
   ~IncliningExperimentDialog() override;
+
+  // ── ★ 2026-11-04（P1 台架入口）：无交互多组采样 ─────────────────────────
+  // 为什么需要：P1（GM 偏低 17~20%）的判别实验要在**同一仿真会话内**反复
+  // 「设压载 → 等稳 → 读 φ」，而 --result 只在进程退出前输出一次、驳船随对话框
+  // 析构被删除 ⇒ 跨进程无法续用。故提供下面三个只读/只写的窄接口。
+  /// 设压载横向位置并立即下发（等价于「移动压载」按钮；未生成驳船时返回 false）
+  bool setBallastYForTest(double _y);
+  /// 当前横倾角（度）
+  double heelDegForTest() const { return currentHeelDeg_; }
+  /// 是否已判稳（15 帧 × |Δφ| < 0.05°）
+  bool quiescentForTest() const { return quiescent_; }
+  /// 已记录的组数
+  int recordedCountForTest() const { return static_cast<int>(recordedData_.size()); }
 
 private slots:
   void onSpawn();
@@ -184,6 +198,13 @@ private:
   double lastHeelDeg_ = 0.0;
   int settleCounter_ = 0;
   bool quiescent_ = false;
+  /// ★ 2026-11-04（P1-A）：判稳改用 **5 s 滑动窗口**。
+  /// 原判据「15 帧 × |Δφ|<0.05°」只有 0.5 s（定时器 33 ms/帧），在慢衰减横摇上会误判：
+  /// 实测 y=+0.1 时 15 s 读数 −1.1675°、30 s 才进稳态 −1.064°，读数偏大 9.3% ⇒ GM 偏低 8.9%。
+  /// 也不能只收紧「每帧变化」阈值 —— 慢衰减时每帧变化本就 <0.01°，照样误判。
+  /// 故改看「最近 5 s 内 φ 的极差」：衰减段 5 s 变化约 0.039°（>0.01 ⇒ 判不稳），
+  /// 稳态 ±0.004°（<0.01 ⇒ 判稳）。
+  std::deque<double> heelHistory_;   ///< 最近 5 s 的 φ（33 ms/帧 ⇒ 151 点）
 
   static constexpr double kWeightForce = 1000.0;
   static constexpr double kWeightMass = 102.0;

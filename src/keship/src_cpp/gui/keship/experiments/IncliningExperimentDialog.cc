@@ -297,7 +297,8 @@ void IncliningExperimentDialog::setupUI()
       "<b>实验目的：</b>通过移动压载测量横倾角，反算初稳性高度 GM。<br>"
       "<b>原理：</b>GM = w·Δy / (Δ·tanφ)<br>"
       "<b>操作：</b>①点击[生成驳船] → ②在「压载位置 y」数值框改值（停 0.3 s 生效）或输入框＋「移动压载」按钮 → "
-      "③等待横倾角稳定 → ④记录数据 → ⑤重复多组 → 观察拟合线。",
+      "③等待横倾角稳定（<b>约 30 s</b>，面板显示「已稳定」后再记录；"
+      "实测 15 s 时 φ 仍偏大 9%，会算出偏低的 GM）→ ④记录数据 → ⑤重复多组 → 观察拟合线。",
       this);
   descLabel->setWordWrap(true);
   mainLayout->addWidget(descLabel);
@@ -800,6 +801,7 @@ bool IncliningExperimentDialog::doSpawnBoth()
   weightEdit_->blockSignals(false);
   quiescent_ = false;
   settleCounter_ = 0;
+  heelHistory_.clear();   ///< ★ 2026-11-04（P1-A）：新驳船，判稳窗口归零
   spawned_ = true;
 
   std::cout << "HS-04: 驳船 + 压载块已生成 — L=" << L
@@ -834,6 +836,7 @@ void IncliningExperimentDialog::onBallastSpinChanged(double _value)
     ///   置 false 可让 onRecord 拒绝，避免记录到"y 已改、船未动"的错误数据。
     quiescent_ = false;
     settleCounter_ = 0;
+    heelHistory_.clear();   ///< ★ 2026-11-04（P1-A）：窗口必须清空，否则旧位置的 φ 污染新判稳
     pendingY_ = y;
     moveDebounce_->start(300);   ///< 停手 300 ms 才真正下发（避免逐格阻塞 RPC）
   }
@@ -855,6 +858,7 @@ void IncliningExperimentDialog::commitMove(double _y)
     /// 移动后必须重新判稳，才允许记录
     quiescent_ = false;
     settleCounter_ = 0;
+    heelHistory_.clear();   ///< ★ 2026-11-04（P1-A）：同上，清空窗口
     moveWeight(_y);
   }
   updateStatusDisplay();
@@ -1001,6 +1005,16 @@ void IncliningExperimentDialog::onClearAll()
   std::cout << "HS-04: 已清除全部数据" << std::endl;
 }
 
+//-----------------------------------------------------------------------------
+/// ★ 2026-11-04（P1 台架入口）：设压载位置并下发，走与「移动压载」按钮相同的
+/// commitMove（保证 y / 判稳 / 下发 / 面板四者一致）。
+bool IncliningExperimentDialog::setBallastYForTest(double _y)
+{
+  if (!spawned_) return false;
+  commitMove(_y);
+  return true;
+}
+
 void IncliningExperimentDialog::onUpdatePose()
 {
   double heel;
@@ -1015,14 +1029,28 @@ void IncliningExperimentDialog::onUpdatePose()
 
   if (spawned_ && found)
   {
-    /// 稳定检测
-    if (std::abs(heel - lastHeelDeg_) < 0.05)
-      settleCounter_++;
-    else
-      settleCounter_ = 0;
+    /// ★ 2026-11-04（P1-A）：判稳改用 **5 s 滑动窗口极差**（详见头文件说明）。
+    ///   原判据「15 帧 × |Δφ|<0.05°」只有 0.5 s（33 ms/帧），慢衰减横摇会被误判为稳。
+    ///   33 ms/帧 ⇒ 5 s ≈ 151 点；窗口极差 < 0.01° 且连续 30 帧（≈1 s）才认稳。
+    heelHistory_.push_back(heel);
+    while (heelHistory_.size() > 151) heelHistory_.pop_front();
 
-    if (settleCounter_ >= 15)
-      quiescent_ = true;
+    if (heelHistory_.size() >= 151)
+    {
+      const auto mm = std::minmax_element(heelHistory_.begin(), heelHistory_.end());
+      const double range5s = *mm.second - *mm.first;
+      if (range5s < 0.01)
+        settleCounter_++;
+      else
+        settleCounter_ = 0;
+
+      if (settleCounter_ >= 30)
+        quiescent_ = true;
+    }
+    else
+    {
+      settleCounter_ = 0;   ///< 窗口未填满 ⇒ 不算稳
+    }
 
     lastHeelDeg_ = heel;
   }

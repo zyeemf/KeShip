@@ -23,9 +23,12 @@
 #include <vector>
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDoubleSpinBox>
+#include <QSpinBox>
+#include <QPlainTextEdit>
 #include <QElapsedTimer>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -171,6 +174,12 @@ void PrintUi(QDialog *_dlg)
     if (!t.isEmpty())
       std::printf("X\t%s\n", t.left(200).replace("\n", " ").toUtf8().constData());
   }
+  // 学生代码编辑器是 QPlainTextEdit（不是 QTextEdit 子类），此前 --dump 看不到它。
+  for (auto *e : _dlg->findChildren<QPlainTextEdit *>()) {
+    const QString s = e->toPlainText().trimmed();
+    if (!s.isEmpty())
+      std::printf("P\t%s\n", s.left(400).replace("\n", " ").toUtf8().constData());
+  }
   std::fflush(stdout);
 }
 
@@ -253,23 +262,41 @@ bool TryImport(QDialog *_dlg, const QString &_p1, const QString &_p2)
 }
 
 /// 无交互导出（D1）：同上。带 err 的与不带 err 的两组签名分别处理。
-bool TryExport(QDialog *_dlg, const QString &_p)
+/// ★ 2026-11-03：新增 _err 出参 —— 此前 err 变量被丢弃，导出失败只打 EXPORT FAIL、
+/// 无任何原因（SC-08 静默失败即此）。现在失败必有原因：
+/// 各 exportTo 自己给的用它的，没给的用统一话术（分派表缺此项）。
+bool TryExport(QDialog *_dlg, const QString &_p, std::string *_err)
 {
-  if (_p.isEmpty()) return false;
+  if (_p.isEmpty()) {
+    if (_err) *_err = "导出路径为空";
+    return false;
+  }
   std::string err;
-  if (auto *x = qobject_cast<MidshipSectionDialog *>(_dlg))        return x->exportTo(_p, &err);
-  if (auto *x = qobject_cast<LongitudinalStrengthDialog *>(_dlg))  return x->exportTo(_p, &err);
-  if (auto *x = qobject_cast<StructureCognitionDialog *>(_dlg))    return x->exportTo(_p, &err);
-  if (auto *x = qobject_cast<ParametricHullDialog *>(_dlg))        return x->exportTo(_p, &err);
-  if (auto *x = qobject_cast<OffsetsHullDialog *>(_dlg))          return x->exportTo(_p, &err);
-  if (auto *x = qobject_cast<LinesReadingDialog *>(_dlg))          return x->exportTo(_p);
-  if (auto *x = qobject_cast<BuoyancyLayoutDialog *>(_dlg))        return x->exportTo(_p);
-  if (auto *x = qobject_cast<GzStabilityDialog *>(_dlg))           return x->exportTo(_p);
-  if (auto *x = qobject_cast<DamageStabilityDialog *>(_dlg))       return x->exportTo(_p);
-  if (auto *x = qobject_cast<CompartmentDialog *>(_dlg))           return x->exportTo(_p);
-  if (auto *x = qobject_cast<ResistanceDialog *>(_dlg))            return x->exportTo(_p);
-  if (auto *x = qobject_cast<PropellerDialog *>(_dlg))             return x->exportTo(_p);
-  if (auto *x = qobject_cast<LargeAngleStabilityDialog *>(_dlg))   return x->exportTo(_p);
+  // 命中即 return；走不到末尾那句「分派表缺此项」⇒ 两种失败原因天然区分开
+  auto done = [&](bool _ok) {
+    if (!_ok && _err)
+      *_err = err.empty() ? "导出失败（该实验未回传原因，详见其自身日志）" : err;
+    return _ok;
+  };
+  if (auto *x = qobject_cast<MidshipSectionDialog *>(_dlg))        return done(x->exportTo(_p, &err));
+  if (auto *x = qobject_cast<LongitudinalStrengthDialog *>(_dlg))  return done(x->exportTo(_p, &err));
+  if (auto *x = qobject_cast<StructureCognitionDialog *>(_dlg))    return done(x->exportTo(_p, &err));
+  if (auto *x = qobject_cast<ParametricHullDialog *>(_dlg))        return done(x->exportTo(_p, &err));
+  if (auto *x = qobject_cast<OffsetsHullDialog *>(_dlg))          return done(x->exportTo(_p, &err));
+  if (auto *x = qobject_cast<LinesReadingDialog *>(_dlg))          return done(x->exportTo(_p));
+  if (auto *x = qobject_cast<BuoyancyLayoutDialog *>(_dlg))        return done(x->exportTo(_p));
+  if (auto *x = qobject_cast<GzStabilityDialog *>(_dlg))           return done(x->exportTo(_p));
+  if (auto *x = qobject_cast<DamageStabilityDialog *>(_dlg))       return done(x->exportTo(_p));
+  if (auto *x = qobject_cast<CompartmentDialog *>(_dlg))           return done(x->exportTo(_p));
+  if (auto *x = qobject_cast<ResistanceDialog *>(_dlg))            return done(x->exportTo(_p));
+  if (auto *x = qobject_cast<PropellerDialog *>(_dlg))             return done(x->exportTo(_p));
+  if (auto *x = qobject_cast<LargeAngleStabilityDialog *>(_dlg))   return done(x->exportTo(_p));
+  // ★ 2026-11-03：SC-08 原先完全不在分派表里 —— 导出恒 FAIL 且无原因
+  if (auto *x = qobject_cast<SensorEstimationDialog *>(_dlg))      return done(x->exportTo(_p, &err));
+  // ★ 2026-11-03（同类排查发现）：ControlExpDialog 早有 exportTo，却同样漏在分派表外
+  //   ⇒ SC-01~07 / SC-09~12 共 11 项的 --export 也走不通。
+  if (auto *x = qobject_cast<ControlExpDialog *>(_dlg))            return done(x->exportTo(_p, &err));
+  if (_err) *_err = "该实验未实现无交互导出（TryExport 分派表缺此项）";
   return false;
 }
 
@@ -292,6 +319,7 @@ int main(int _argc, char **_argv)
   std::vector<Action> actions;
   QString injectFile;
   QString importPath;    ///< --import：直调 importFrom/importSd04/...（不弹文件框）
+  QString hs04Spec;      ///< --hs04-sample：HS-04 多组采样（P1 判别实验）
   QString importPath2;   ///< --import2：第二个上游（HS-08 / SD-07 用）
   QString exportPath;    ///< --export：直调 exportTo（不弹文件框）
 
@@ -313,6 +341,15 @@ int main(int _argc, char **_argv)
       exportPath = QString::fromLocal8Bit(_argv[++i]);
     } else if (std::strcmp(a, "--click") == 0 && i + 1 < _argc) {
       actions.push_back({'C', 0, 0.0, _argv[++i]});
+    } else if (std::strcmp(a, "--check") == 0 && i + 1 < _argc) {
+      // ★ 2026-11-03（D11 配套）：勾选 QCheckBox。此前驱动只能点按钮，
+      //   像 SC-02「启用参数扫描」这类开关无法无头打开 ⇒ sweep 场景测不到。
+      actions.push_back({'K', 0, 0.0, _argv[++i]});
+    } else if (std::strcmp(a, "--hs04-sample") == 0 && i + 1 < _argc) {
+      // ★ 2026-11-04（P1 配套）：HS-04 多组采样。格式 "y1:ms1,y2:ms2,..."，
+      //   逐组「设压载 → 等稳 ms → 打印 φ」。此前 --result 只在退出前输出一次，
+      //   而 P1 的判别实验需要在同一会话内反复采样（驳船随析构被删，跨进程续不上）。
+      hs04Spec = QString::fromLocal8Bit(_argv[++i]);
     } else if (std::strcmp(a, "--wait") == 0 && i + 1 < _argc) {
       waitMs = std::atoi(_argv[++i]);
     } else if (std::strcmp(a, "--pause") == 0 && i + 1 < _argc) {
@@ -324,6 +361,13 @@ int main(int _argc, char **_argv)
       const double val = std::atof(_argv[i + 2]);
       i += 2;
       actions.push_back({'S', idx, val, ""});
+    } else if (std::strcmp(a, "--int-spin") == 0 && i + 2 < _argc) {
+      // QSpinBox（整数输入框）与 QDoubleSpinBox 是兄弟类，--spin 覆盖不到；
+      // SD-10 的 Nx/Nz 就是 QSpinBox，补一个独立动作，不改变 --spin 的索引语义。
+      const int idx = std::atoi(_argv[i + 1]);
+      const double val = std::atof(_argv[i + 2]);
+      i += 2;
+      actions.push_back({'I', idx, val, ""});
     } else if (std::strcmp(a, "--combo") == 0 && i + 2 < _argc) {
       const int idx = std::atoi(_argv[i + 1]);
       const std::string text = _argv[i + 2];
@@ -335,7 +379,7 @@ int main(int _argc, char **_argv)
   if (exp.empty()) {
     std::printf(
         "usage: exp_smoke_test --exp <EXP-ID> [--dump] [--result] "
-        "[--spin i v]... [--combo i text]... [--click text]... [--pause ms]... "
+        "[--spin i v]... [--int-spin i v]... [--combo i text]... [--click text]... [--pause ms]... "
         "[--wait ms] [--file p] [--import p] [--import2 p] [--export p]\n"
         "  动作（--spin/--combo/--click/--pause）按命令行顺序执行；"
         "--wait 是每次 --click 后的默认等待；--dump 快照在动作执行前\n");
@@ -399,6 +443,44 @@ int main(int _argc, char **_argv)
               dlg->width(), dlg->height());
   std::fflush(stdout);
 
+  // ---- ★ 2026-11-04（SD-10 试点）：勾选类动作必须在无交互导入之前执行 ----
+  //   ConvertDocCoordsToPlatform() 在解析那一刻（TryImport 内）就读 docCoordsCheck_，
+  //   而原先所有 --check 属于 actions、排在 import 之后 ⇒ 勾选态永远赶不上坐标换算，
+  //   资料坐标分支从未被覆盖。见 doc/SL-03/复核/17_SD10坐标勾选分支_20261104.md §四。
+  const auto earlyIntSpins = dlg->findChildren<QSpinBox *>();
+  for (const auto &a : actions) {
+    if (a.kind == 'I') {
+      // 整数输入框（SD-10 的 Nx/Nz）同样改变解析口径：必须在导入之前设定，
+      // 否则网格一致性校验读到的仍是旧值，分支永远覆盖不到。
+      if (a.idx < 0 || a.idx >= static_cast<int>(earlyIntSpins.size())) {
+        std::printf("NOINTSPIN %d\n", a.idx);
+      } else {
+        auto *sp = earlyIntSpins[static_cast<size_t>(a.idx)];
+        sp->setValue(static_cast<int>(a.val));
+        Pump(app, waitMs);
+        std::printf("INTSPIN\t%d\t%d\t(before import)\n", a.idx, sp->value());
+      }
+      std::fflush(stdout);
+      continue;
+    }
+    if (a.kind != 'K') continue;
+    QCheckBox *hit = nullptr;
+    for (auto *c : dlg->findChildren<QCheckBox *>()) {
+      if (c->text().contains(QString::fromStdString(a.text), Qt::CaseInsensitive)) {
+        hit = c;
+        break;
+      }
+    }
+    if (!hit) {
+      std::printf("NOCHECK\t%s\n", a.text.c_str());
+    } else {
+      hit->setChecked(true);
+      Pump(app, waitMs);
+      std::printf("CHECKED\t%s\n", a.text.c_str());
+    }
+    std::fflush(stdout);
+  }
+
   // ---- 无交互导入（D1）：不弹 QFileDialog，直调对话框的 public 入口 ----
   if (!importPath.isEmpty()) {
     const bool ok = TryImport(dlg, importPath, importPath2);
@@ -424,6 +506,9 @@ int main(int _argc, char **_argv)
         Pump(app, 300);
       }
       std::fflush(stdout);
+    } else if (a.kind == 'I') {
+      // 已在 TryImport() 之前统一处理，此处跳过以免重复设置。
+      continue;
     } else if (a.kind == 'O') {
       if (a.idx < 0 || a.idx >= static_cast<int>(comboList.size())) {
         std::printf("NOCOMBO %d\n", a.idx);
@@ -462,14 +547,44 @@ int main(int _argc, char **_argv)
       Pump(app, static_cast<int>(a.val));
       std::printf("PAUSE\t%d\n", static_cast<int>(a.val));
       std::fflush(stdout);
+    } else if (a.kind == 'K') {
+      // 已在 TryImport() 之前统一处理，此处跳过以免重复勾选。
+      continue;
+    }
+
+  }
+
+  // ---- HS-04 多组采样（P1 判别实验）：逐组「设压载 → 等稳 → 打印 φ」----
+  if (!hs04Spec.isEmpty()) {
+    if (auto *hs = qobject_cast<IncliningExperimentDialog *>(dlg)) {
+      const QStringList items = hs04Spec.split(',', Qt::SkipEmptyParts);
+      for (const QString &item : items) {
+        const QStringList kv = item.split(':');
+        const double y = kv.value(0).toDouble();
+        const int ms = (kv.size() > 1) ? kv.at(1).toInt() : 15000;
+        if (!hs->setBallastYForTest(y)) {
+          std::printf("SAMPLE\tFAIL\t未生成驳船（先 --click 生成驳船 + 压载块）\n");
+          break;
+        }
+        Pump(app, ms);
+        // SAMPLE <压载y> <横倾角°> <是否判稳> <已记录组数>
+        std::printf("SAMPLE\t%.4f\t%.4f\t%d\t%d\n", y, hs->heelDegForTest(),
+                    hs->quiescentForTest() ? 1 : 0, hs->recordedCountForTest());
+        std::fflush(stdout);
+      }
+    } else {
+      std::printf("SAMPLE\tFAIL\t该实验不是 HS-04\n");
     }
   }
 
   // ---- 无交互导出（D1）：不弹 QFileDialog ----
   if (!exportPath.isEmpty()) {
-    const bool ok = TryExport(dlg, exportPath);
+    std::string xerr;
+    const bool ok = TryExport(dlg, exportPath, &xerr);
     std::printf("EXPORT\t%s\t%s\n", ok ? "OK" : "FAIL",
                 exportPath.toUtf8().constData());
+    if (!ok)  // ★ 2026-11-03：失败必须给原因，不再静默
+      std::printf("EXPORT\tREASON\t%s\n", xerr.c_str());
     std::fflush(stdout);
   }
 

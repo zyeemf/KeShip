@@ -155,7 +155,8 @@ void ControlExpCore::republishThrust() {
 }
 
 //-----------------------------------------------------------------------------
-bool ControlExpCore::fetchPose(double &_x, double &_y, double &_yawDeg) const {
+bool ControlExpCore::fetchPose(double &_x, double &_y, double &_yawDeg,
+                               double *_z, unsigned int *_id) const {
   gz::msgs::Pose_V snap;
   {
     std::lock_guard<std::mutex> lk(pose_->mutex);
@@ -170,6 +171,8 @@ bool ControlExpCore::fetchPose(double &_x, double &_y, double &_yawDeg) const {
     if (nm != model_) continue;
     _x = p.position().x();
     _y = p.position().y();
+    if (_z) *_z = p.position().z();
+    if (_id) *_id = p.id();
     const double w = p.orientation().w(), z = p.orientation().z();
     _yawDeg = std::atan2(2.0 * w * z, 1.0 - 2.0 * z * z) * kRad2Deg;
     return true;
@@ -212,10 +215,11 @@ void ControlExpCore::clear() {
 //-----------------------------------------------------------------------------
 bool ControlExpCore::start() {
   clear();
-  double x = 0.0, y = 0.0, yaw = 0.0;
+  double x = 0.0, y = 0.0, yaw = 0.0, z = 0.0;
+  unsigned int mid = 0;
   bool ok = false;
   for (int i = 0; i < 50; ++i) {   // 订阅异步：最多等 5 s
-    if (fetchPose(x, y, yaw)) { ok = true; break; }
+    if (fetchPose(x, y, yaw, &z, &mid)) { ok = true; break; }
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
   }
   if (!ok) return false;
@@ -223,6 +227,8 @@ bool ControlExpCore::start() {
   startX_ = prevX_ = anchorX_ = x;
   startY_ = prevY_ = anchorY_ = y;
   startYaw_ = yaw;
+  // ★ 2026-11-03（D11-A）：记下完整起航位姿，供 GUI 多轮扫描每轮复位
+  startPose_ = StartPose{x, y, z, yaw, mid};
   legFromX_ = x;
   legFromY_ = y;
   yawTrueDeg_ = yawObsDeg_ = yaw;
