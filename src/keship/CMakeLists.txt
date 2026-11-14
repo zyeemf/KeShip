@@ -403,6 +403,24 @@ if(KESHIP_BUILD_TESTS)
   ament_target_dependencies(sl02_hull_dialog_test rclcpp ament_index_cpp)
   add_test(NAME sl02_hull_dialog COMMAND sl02_hull_dialog_test)
 
+  # ---- HS-01 型线图与静水力曲线（离屏 Qt，2026-11-14，卡片 K1/K2/K3/K5）----
+  # 断言：三视图统一布局（中站线共线 / 同 left·width / 站距 = L/Nx·scale / 极端参数提示）
+  #       + 六族船型 × 13 项读数（旧口径 8 + 设计吃水口径 5，对照 repro_hydro.py）
+  #       + 型线图可离屏渲染并出图
+  add_executable(hs01_dialog_test
+    src_cpp/test/hs01_dialog_test.cc
+    src_cpp/gui/keship/shared/ShipHullDialog.cc
+    src_cpp/gui/keship/shared/LinesPlanDialog.cc
+    src_cpp/gui/keship/shared/UiTheme.cc)
+  target_include_directories(hs01_dialog_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src_cpp/gui/keship
+    ${CMAKE_CURRENT_SOURCE_DIR}/src_cpp/gui/keship/shared
+    ${CMAKE_CURRENT_SOURCE_DIR}/src_cpp/utils
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(hs01_dialog_test gz-gui8::gz-gui8 Qt5::Widgets keship_utils)
+  ament_target_dependencies(hs01_dialog_test rclcpp ament_index_cpp)
+  add_test(NAME hs01_dialog COMMAND hs01_dialog_test)
+
   # ---- 甲-4：数学船型"改质量→重建"回归探针（2026-10-25）
   # 需要一套运行中的世界，故**不进 ctest**；用法见 tools/gui_test/run_rebuild_probe.sh
   add_executable(mathhull_rebuild_probe src_cpp/test/mathhull_rebuild_probe.cc)
@@ -539,6 +557,7 @@ if(KESHIP_BUILD_TESTS)
   # GUI 测试强制离屏：否则无 DISPLAY 的环境（CI / 纯 headless）会 SIGABRT。
   set_tests_properties(ms06_v2 ms06_v2_extra ms06_p3_modal ms06_layout_shot
                        sl02_hull_dialog sdf_assembly sd08_lines sd10_dialog
+                       hs01_dialog
                        PROPERTIES LABELS regression
                                   ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 

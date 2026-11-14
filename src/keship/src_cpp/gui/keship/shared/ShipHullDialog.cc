@@ -14,11 +14,101 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QMessageBox>
+#include <QPainter>
+#include <QPainterPath>
 #include <QScrollArea>
 #include <QVBoxLayout>
 #include <QtMath>
 
+#include <algorithm>
+#include <vector>
+
 using keship::ShipHullSpec;
+
+// ═══════════════════════════════════════════════════════════
+// 静水力曲线小图（HS-01 卡片 K5）
+// ═══════════════════════════════════════════════════════════
+/// 排水体积–吃水曲线 + 当前设计吃水标记点。数据直接取
+/// `HydroProperties::draftCurve / volumeCurve`（20 点，与质量口径自洽）。
+class DraftVolumeChart : public QWidget {
+ public:
+  explicit DraftVolumeChart(QWidget *_parent = nullptr) : QWidget(_parent) {
+    setMinimumHeight(156);
+    setObjectName("hullDraftChart");
+  }
+
+  void setData(const std::vector<double> &_draft, const std::vector<double> &_vol,
+               double _draftNow, double _volNow) {
+    draft_ = _draft;
+    vol_ = _vol;
+    dNow_ = _draftNow;
+    vNow_ = _volNow;
+    update();
+  }
+
+ protected:
+  void paintEvent(QPaintEvent *) override {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.fillRect(rect(), Qt::white);
+    const int ml = 56, mr = 14, mt = 20, mb = 26;
+    QRectF box(ml, mt, width() - ml - mr, height() - mt - mb);
+    if (box.width() < 40 || box.height() < 40 || draft_.size() < 2) return;
+
+    const double dMax = draft_.back();
+    const double vMax = vol_.back();
+    if (dMax <= 1e-9 || vMax <= 1e-9) return;
+    auto X = [&](double _d) { return box.left() + _d / dMax * box.width(); };
+    auto Y = [&](double _v) { return box.bottom() - _v / vMax * box.height(); };
+
+    p.setPen(QPen(QColor(150, 158, 168), 1));
+    p.drawRect(box);
+    p.setPen(QPen(QColor(210, 215, 222), 1, Qt::DotLine));
+    for (int i = 1; i <= 4; ++i) {
+      const double v = vMax * i / 4.0;
+      p.drawLine(QPointF(box.left(), Y(v)), QPointF(box.right(), Y(v)));
+    }
+
+    QPainterPath path;
+    for (size_t i = 0; i < draft_.size(); ++i) {
+      const QPointF pt(X(draft_[i]), Y(vol_[i]));
+      if (i == 0) path.moveTo(pt); else path.lineTo(pt);
+    }
+    p.setPen(QPen(QColor(31, 78, 156), 1.8));
+    p.drawPath(path);
+
+    /// 设计吃水标记：竖虚线 + 实心点（点应落在曲线上，是自洽性的人工检查点）
+    p.setPen(QPen(QColor(179, 38, 30), 1.2, Qt::DashLine));
+    p.drawLine(QPointF(X(dNow_), box.top()), QPointF(X(dNow_), box.bottom()));
+    p.setBrush(QColor(179, 38, 30));
+    p.setPen(Qt::NoPen);
+    p.drawEllipse(QPointF(X(dNow_), Y(vNow_)), 4.0, 4.0);
+
+    QFont f = p.font();
+    f.setPointSize(8);
+    p.setFont(f);
+    p.setPen(QColor(90, 98, 110));
+    p.drawText(QRectF(box.left(), box.bottom() + 2, box.width(), 14), Qt::AlignCenter,
+               QStringLiteral("吃水 d (m)"));
+    p.save();
+    p.translate(box.left() - 36, box.center().y());
+    p.rotate(-90);
+    p.drawText(QRectF(-70, -8, 140, 16), Qt::AlignCenter,
+               QStringLiteral("排水体积 (m³)"));
+    p.restore();
+
+    f.setPointSize(9);
+    p.setFont(f);
+    p.setPen(QColor(31, 35, 40));
+    p.drawText(QRectF(box.left(), 2, box.width(), 16), Qt::AlignLeft | Qt::AlignVCenter,
+               QStringLiteral("静水力曲线：排水体积–吃水　（设计吃水 %1 m，V = %2 m³）")
+                   .arg(dNow_, 0, 'f', 4).arg(vNow_, 0, 'f', 4));
+  }
+
+ private:
+  std::vector<double> draft_, vol_;
+  double dNow_ = 0.0, vNow_ = 0.0;
+};
 
 static ShipHullSpec mapType(int _idx, double L, double B, double D, double rho) {
   switch (_idx) {
@@ -93,6 +183,8 @@ void ShipHullDialog::setupUI() {
   cwpLabel_ = new QLabel; ciLabel_ = new QLabel;
   volLabel_ = new QLabel; kbLabel_ = new QLabel;
   bmLabel_ = new QLabel; gmLabel_ = new QLabel;
+  volDLabel_ = new QLabel; awDLabel_ = new QLabel; ixDLabel_ = new QLabel;
+  kbDLabel_ = new QLabel; bmDLabel_ = new QLabel; gmDLabel_ = new QLabel;
   auto addHydroCell = [&](int _row, int _col, const QString &_name, QLabel *_val) {
     auto *cell = new QHBoxLayout();
     cell->addWidget(new QLabel(_name, hydroFrame));
@@ -108,8 +200,27 @@ void ShipHullDialog::setupUI() {
   addHydroCell(2, 1, "KB:", kbLabel_);
   addHydroCell(3, 0, "BM:", bmLabel_);
   addHydroCell(3, 1, "GM:", gmLabel_);
+
+  /// ★ 2026-11-14（K2）：设计吃水口径与上面 8 个「甲板/全船口径」并排显示。
+  ///   字段与 HS-05 的 GM(th) 完全同源（volumeD/AwD/IxD/KBup/BMd/GMd），
+  ///   学生可直接对比「同一条船两种口径差多少」——HS-01 的教学点就在这个对比上。
+  auto *hydroSep = new QLabel(
+      "── 设计吃水口径（与 HS-05 的 GM(th) 同源）──", hydroFrame);
+  hydroSep->setStyleSheet("color:#666;");
+  hydroSep->setWordWrap(true);
+  hydroGrid->addWidget(hydroSep, 4, 0, 1, 2);
+  addHydroCell(5, 0, "Vol(D):", volDLabel_);
+  addHydroCell(5, 1, "Aw(D):", awDLabel_);
+  addHydroCell(6, 0, "Ix(D):", ixDLabel_);
+  addHydroCell(6, 1, "KB(D):", kbDLabel_);
+  addHydroCell(7, 0, "BM(D):", bmDLabel_);
+  addHydroCell(7, 1, "GM(D):", gmDLabel_);
   paramForm->addRow(hydroFrame);
   mainLayout->addWidget(paramGroup);
+
+  /// ★ 2026-11-14（K5）：排水体积–吃水曲线（实验名含「静水力曲线」，此前无曲线）
+  chart_ = new DraftVolumeChart(content);
+  mainLayout->addWidget(chart_);
 
   // ★ 2026-10-25 新增：生成设置（名称 + 位置 + 姿态）
   //   此前名称由船型名固定、位姿由 MenuPluginKeship 硬编码 {0, 0, D/2+0.1, 0, 0, 0}，
@@ -281,6 +392,29 @@ void ShipHullDialog::setupUI() {
   quadWidget_->setObjectName("hullQuadBox");
   restoreBtn->setObjectName("hullHydroRestore");
   spawnBtn_->setObjectName("hullSpawnBtn");
+
+  /// ★ 2026-11-14（HS-01 卡片 K3）：参数控件与 8+6 个读数全部设对象名。
+  ///   此前只有名称/水动力/位姿有 objectName，参数与静水力读数只能靠顺序猜，
+  ///   离屏自动化无法取值 ⇒ ③「开关可覆盖」无抓手。
+  typeCombo_->setObjectName("hullType");
+  lengthSpin_->setObjectName("hullLen");
+  breadthSpin_->setObjectName("hullBreadth");
+  depthSpin_->setObjectName("hullDepth");
+  densitySpin_->setObjectName("hullRho");
+  draftLabel_->setObjectName("hullHydroDraft");
+  awLabel_->setObjectName("hullHydroAw");
+  cwpLabel_->setObjectName("hullHydroCwp");
+  ciLabel_->setObjectName("hullHydroCi");
+  volLabel_->setObjectName("hullHydroVol");
+  kbLabel_->setObjectName("hullHydroKb");
+  bmLabel_->setObjectName("hullHydroBm");
+  gmLabel_->setObjectName("hullHydroGm");
+  volDLabel_->setObjectName("hullHydroVolD");
+  awDLabel_->setObjectName("hullHydroAwD");
+  ixDLabel_->setObjectName("hullHydroIxD");
+  kbDLabel_->setObjectName("hullHydroKbD");
+  bmDLabel_->setObjectName("hullHydroBmD");
+  gmDLabel_->setObjectName("hullHydroGmD");
   {
     const char *poseObj[6] = {"hullPoseX", "hullPoseY", "hullPoseZ",
                               "hullPoseRoll", "hullPosePitch", "hullPoseYaw"};
@@ -381,6 +515,22 @@ void ShipHullDialog::updateHydroDisplay() {
       QString("font-weight:bold;color:%1;")
           .arg(UiTheme::statusColor(hp.GM > 0.01 ? UiTheme::Status::kOk
                                                   : UiTheme::Status::kFail)));
+
+  /// ★ 2026-11-14（K2）：设计吃水口径（与 HS-05 的 GM(th) 同源）
+  volDLabel_->setText(QString::number(hp.volumeD, 'f', 3) + " m³");
+  awDLabel_->setText(QString::number(hp.AwD, 'f', 3) + " m²");
+  ixDLabel_->setText(QString::number(hp.IxD, 'f', 4) + " m⁴");
+  kbDLabel_->setText(QString::number(hp.KBup, 'f', 3) + " m");
+  bmDLabel_->setText(QString::number(hp.BMd, 'f', 4) + " m");
+  gmDLabel_->setText(QString::number(hp.GMd, 'f', 4) + " m");
+  gmDLabel_->setStyleSheet(
+      QString("font-weight:bold;color:%1;")
+          .arg(UiTheme::statusColor(hp.GMd > 0.01 ? UiTheme::Status::kOk
+                                                   : UiTheme::Status::kFail)));
+
+  /// ★ 2026-11-14（K5）：曲线数据（20 点，与 m = ρ·volume 的质量口径自洽）
+  if (chart_)
+    chart_->setData(hp.draftCurve, hp.volumeCurve, hp.draft, hp.volumeD);
 }
 
 void ShipHullDialog::refreshHydroDefaults(bool _force) {
