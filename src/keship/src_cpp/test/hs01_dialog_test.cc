@@ -58,7 +58,7 @@ static bool near(double _got, double _want, double _relTol) {
 static void testLayout() {
   std::printf("\n-- 布局引擎 --\n");
   struct Win { int w, h; };
-  const Win wins[3] = {{900, 760}, {700, 620}, {1200, 900}};
+  const Win wins[3] = {{1000, 620}, {780, 520}, {1300, 800}};
   for (const auto &win : wins) {
     const auto lay =
         keship::computeLinesPlanLayout(win.w, win.h, 40, 20, 6.0, 1.5, 1.0);
@@ -67,8 +67,11 @@ static void testLayout() {
     std::snprintf(buf, sizeof(buf), "%dx%d scale>0 (=%.2f px/m)", win.w, win.h, lay.scale);
     check(lay.scale > 0.0, buf);
 
-    std::snprintf(buf, sizeof(buf), "%dx%d 中站线共线（body.center==sheer.center）", win.w, win.h);
-    check(std::fabs(lay.body.center().x() - lay.sheer.center().x()) < 0.5, buf);
+    std::snprintf(buf, sizeof(buf), "%dx%d 横剖与纵剖基线同高、z 比例一致", win.w, win.h);
+    check(std::fabs(lay.body.top() - lay.sheer.top()) < 0.5 &&
+              std::fabs(lay.body.bottom() - lay.sheer.bottom()) < 0.5 &&
+              std::fabs(lay.body.height() - lay.sheer.height()) < 0.5,
+          buf);
 
     std::snprintf(buf, sizeof(buf), "%dx%d 半宽图与纵剖图同 left/width", win.w, win.h);
     check(std::fabs(lay.half.left() - lay.sheer.left()) < 0.5 &&
@@ -79,11 +82,13 @@ static void testLayout() {
     check(std::fabs(lay.sheer.width() / 40.0 - 6.0 / 40.0 * lay.scale) < 1e-6, buf);
 
     std::snprintf(buf, sizeof(buf), "%dx%d 面板不越界", win.w, win.h);
-    check(lay.body.top() >= 0.0 && lay.half.bottom() <= win.h + 0.5, buf);
+    check(lay.sheer.top() >= 0.0 && lay.half.bottom() <= win.h + 0.5 &&
+              lay.body.right() <= win.w + 0.5,
+          buf);
 
-    std::snprintf(buf, sizeof(buf), "%dx%d 面板不重叠（body < sheer < half）", win.w, win.h);
-    check(lay.body.bottom() <= lay.sheer.top() + 0.5 &&
-              lay.sheer.bottom() <= lay.half.top() + 0.5,
+    std::snprintf(buf, sizeof(buf), "%dx%d 面板不重叠（横剖在纵剖右侧）", win.w, win.h);
+    check(lay.body.left() >= lay.sheer.right() - 0.5 &&
+              lay.half.top() >= lay.sheer.bottom() - 0.5,
           buf);
   }
 
@@ -188,7 +193,7 @@ static void testLinesPlanShot() {
   bool allOk = true;
   for (const auto &f : fams) {
     LinesPlanDialog dlg(f.spec);
-    dlg.resize(900, 780);
+    dlg.resize(1000, 620);
     dlg.show();
     QApplication::processEvents();
     auto *canvas = dlg.findChild<QWidget *>("linesPlanCanvas");

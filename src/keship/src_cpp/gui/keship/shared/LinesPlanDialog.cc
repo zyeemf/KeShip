@@ -32,10 +32,11 @@
 namespace {
 
 constexpr int    kMarginLeft   = 86;   ///< 左侧水线号
-constexpr int    kMarginRight  = 58;   ///< 右侧纵剖线/水线号
+constexpr int    kMarginRight  = 40;   ///< 右侧留白
 constexpr int    kMarginTop    = 48;   ///< 顶部：标题 + 站号两行
 constexpr int    kMarginBottom = 52;   ///< 底部站号 + 图例
-constexpr int    kGap          = 44;   ///< 面板间距（含面板标题行）
+constexpr int    kGapX         = 58;   ///< 左列（纵剖/半宽）与右列（横剖）的横向间距，需容纳横剖图的 WL 标注
+constexpr int    kGapY         = 40;   ///< 纵剖线图与半宽水线图的纵向间距，需容纳半宽图标题
 constexpr double kMinPanelPx   = 60.0; ///< 面板高度下限（低于则提示）
 
 const QColor kGrid(208, 213, 220);
@@ -91,13 +92,22 @@ LinesPlanLayout computeLinesPlanLayout(int _w, int _h, int _Nx, int _Nz,
   lay.B = _B;
   lay.D = _D;
 
+  /// 布局（2026-11-15 按张老师指定）：
+  ///   ┌──────────────────────┬──────┐
+  ///   │ 纵剖线图（宽）        │ 横剖 │
+  ///   ├──────────────────────┤ 线图 │   ← 横剖与纵剖**基线同高**（共用 z 比例）
+  ///   │ 半宽水线图（宽）      │      │
+  ///   └──────────────────────┴──────┘
   const double availW = static_cast<double>(_w - kMarginLeft - kMarginRight);
-  const double availH = static_cast<double>(_h - kMarginTop - kMarginBottom - 2 * kGap);
-  const double contentH = 2.0 * _D + _B * 0.5;   ///< 三面板总高（米）
+  const double availH = static_cast<double>(_h - kMarginTop - kMarginBottom);
+  const double contentW = _L + _B;                 ///< 左列 L + 右列 B
+  const double contentH = _D + _B * 0.5;           ///< 左列 D + 半宽 B/2
 
   double s = 1.0;
-  if (_L > 1e-9 && contentH > 1e-9 && availW > 1.0 && availH > 1.0)
-    s = std::min(availW / _L, availH / contentH);
+  if (_L > 1e-9 && contentW > 1e-9 && contentH > 1e-9 &&
+      availW > kGapX + 40.0 && availH > kGapY + 40.0) {
+    s = std::min((availW - kGapX) / contentW, (availH - kGapY) / contentH);
+  }
   if (!(s > 0.0) || !std::isfinite(s)) s = 1.0;
   lay.scale = s;
 
@@ -105,16 +115,15 @@ LinesPlanLayout computeLinesPlanLayout(int _w, int _h, int _Nx, int _Nz,
   const double sheerW = _L * s, sheerH = _D * s;
   const double halfH = _B * 0.5 * s;
 
-  const double sheerLeft = kMarginLeft;
-  const double centerX = sheerLeft + sheerW * 0.5;   ///< 中站线（三视图共用）
+  /// 内容整体居中（左右、上下），避免一侧出现大片空白
+  const double usedW = sheerW + kGapX + bodyW;
+  const double usedH = sheerH + kGapY + halfH;
+  const double offX = kMarginLeft + std::max(0.0, (availW - usedW) * 0.5);
+  const double offY = kMarginTop + std::max(0.0, (availH - usedH) * 0.5);
 
-  /// 内容整体垂直居中：宽度通常是限制项，多余高度均分到上下，避免底部大片空白
-  const double usedH = bodyH + sheerH + halfH + 2.0 * kGap;
-  const double topOffset = kMarginTop + std::max(0.0, (availH - usedH) * 0.5);
-
-  lay.body = QRectF(centerX - bodyW * 0.5, topOffset, bodyW, bodyH);
-  lay.sheer = QRectF(sheerLeft, lay.body.bottom() + kGap, sheerW, sheerH);
-  lay.half = QRectF(sheerLeft, lay.sheer.bottom() + kGap, sheerW, halfH);
+  lay.sheer = QRectF(offX, offY, sheerW, sheerH);
+  lay.half = QRectF(offX, offY + sheerH + kGapY, sheerW, halfH);
+  lay.body = QRectF(offX + sheerW + kGapX, offY, bodyW, bodyH);
 
   lay.tooSmall = std::min({bodyH, sheerH, halfH}) < kMinPanelPx;
   return lay;
@@ -215,7 +224,8 @@ void LinesPlanCanvas::drawBody(QPainter &_p, const keship::LinesPlanLayout &_lay
 
   // 型线：右半 = 前体（i 由 Nx/2 → Nx），左半 = 后体（i 由 Nx/2 → 0）
   const int mid = Nx / 2;
-  const int st = std::max(1, Nx / 5);   ///< 横剖线图只需约 6 条剖面，密了看不清
+  const int stCurve = std::max(1, Nx / 10);   ///< 约 11 条剖面（与教材型线图密度相当）
+  const int stLabel = std::max(1, Nx / 5);    ///< 标号更稀，避免挤
 
   auto drawSection = [&](int _i, bool _fore) {
     QPainterPath path;
@@ -229,10 +239,10 @@ void LinesPlanCanvas::drawBody(QPainter &_p, const keship::LinesPlanLayout &_lay
     _p.drawPath(path);
   };
 
-  for (int i = mid; i <= Nx; i += st) drawSection(i, true);
-  if ((Nx - mid) % st != 0) drawSection(Nx, true);
-  for (int i = mid; i >= 0; i -= st) drawSection(i, false);
-  if (mid % st != 0) drawSection(0, false);
+  for (int i = mid; i <= Nx; i += stCurve) drawSection(i, true);
+  if ((Nx - mid) % stCurve != 0) drawSection(Nx, true);
+  for (int i = mid; i >= 0; i -= stCurve) drawSection(i, false);
+  if (mid % stCurve != 0) drawSection(0, false);
 
   /// 站号（顶部）：按半宽方向**等距**排列。
   /// 不能用「甲板端点 x」定位 —— 40 个站位的甲板半宽都接近 B/2，
@@ -240,13 +250,13 @@ void LinesPlanCanvas::drawBody(QPainter &_p, const keship::LinesPlanLayout &_lay
   setSmallFont(_p, 7);
   _p.setPen(kText);
   const double span = _lay.body.width() * 0.5 - 12.0;
-  for (int i = mid; i <= Nx; i += st) {
+  for (int i = mid; i <= Nx; i += stLabel) {
     const double t = (Nx > mid) ? double(i - mid) / double(Nx - mid) : 0.0;
     const double x = _lay.body.center().x() + t * span;
     _p.drawText(QRectF(x - 13, _lay.body.top() - 16, 26, 13), Qt::AlignCenter,
                 QString::number(i));
   }
-  for (int i = mid - st; i >= 0; i -= st) {   ///< 中站已在右半标过，左半从 mid-st 起
+  for (int i = mid - stLabel; i >= 0; i -= stLabel) {   ///< 中站已在右半标过，左半从 mid-stLabel 起
     const double t = (mid > 0) ? double(mid - i) / double(mid) : 0.0;
     const double x = _lay.body.center().x() - t * span;
     _p.drawText(QRectF(x - 13, _lay.body.top() - 16, 26, 13), Qt::AlignCenter,
@@ -423,7 +433,10 @@ void LinesPlanCanvas::drawHalf(QPainter &_p, const keship::LinesPlanLayout &_lay
   }
 
   // 水线曲线（j=1..Nz；j=0 与中线重合不重复画）
-  for (int j = 1; j <= Nz; ++j) {
+  /// 实线每 2 条画一次：21 条水线在半宽图里只有 3~4 px 间距，全画会糊成一片扇面；
+  /// 未画实线的水线仍有**点线格子**在，不影响读位置。
+  const int wlCurveStep = std::max(1, Nz / 10);
+  for (int j = wlCurveStep; j <= Nz; j += wlCurveStep) {
     QPainterPath path;
     bool first = true;
     for (int i = 0; i <= Nx; ++i) {
@@ -485,8 +498,10 @@ LinesPlanDialog::LinesPlanDialog(const keship::ShipHullSpec &_spec, QWidget *_pa
   setWindowTitle("型线图");
   setObjectName("linesPlanDialog");
   setModal(false);
-  resize(900, 780);
-  setMinimumSize(700, 620);
+  /// 型线图是「宽而扁」的图（L/D≈6），窗口也按横向排布取比例，
+  /// 否则上下会留出大片空白（2026-11-15 按张老师给的版式调整）。
+  resize(1000, 620);
+  setMinimumSize(780, 520);
   setAttribute(Qt::WA_DeleteOnClose);
 
   auto *v = new QVBoxLayout(this);
