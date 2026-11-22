@@ -1,0 +1,900 @@
+#!/usr/bin/env python3
+"""KeShip 外部通信网关（v2）
+
+设计见 doc/SL-11/接口设计_v2.md。要点：
+
+  * **UDP**：只发遥测（imu/navsat/magnetometer，单播给订阅者）+ announce 广播（5 s 一次，只含摘要）
+  * **TCP**：控制与查询，长度前缀分帧（4B 大端 + JSON），请求可带 `req` 收到 `ack`
+  * **订阅 = TCP 连接的生命周期**：断开即失效，无租期、无续订
+  * **执行器三表示**：newton / norm / pwm 可任给，给多个按 newton > norm > pwm 取一个
+
+零改动既有文件：本脚本由 launch/ 直接提供，不进 CMake。
+"""
+
+import argparse
+import json
+import os
+import select
+import signal
+import socket
+import struct
+import sys
+import time
+from collections import deque
+
+PROTO_V = 2
+MAX_DGRAM = 1400            # UDP 单包上限，避免 IP 分片
+MAX_TCP_FRAME = 1 << 20     # TCP 单帧上限 1 MB
+TX_QUEUE_MAX = 2000         # 出向帧队列上限，满则丢最旧
+LOOP_SEC = 0.05             # 主循环周期
+RESCAN_SEC = 2.0            # ROS 图重扫周期（DDS 发现有时延，模型后加能自愈）
+PLATFORM_CHECK_SEC = 5.0    # 检查平台是否还活着的周期
+PLATFORM_GRACE_SEC = 15.0   # 平台消失多久后网关自行退出
+ANNOUNCE_SEC = 5.0          # announce 广播间隔
+DEFAULT_MAX_FORCE = 200.0   # 推进器最大推力缺省值（N），capabilities 会如实给出
+PWM_MIN, PWM_MID, PWM_MAX = 1000, 1500, 2000
+
+SENSOR_RATE = {'imu': 100, 'navsat': 10, 'magnetometer': 10}   # 仅用于 capabilities 展示
+
+
+def log(msg):
+    print(f'[keship_net_bridge] {msg}', flush=True)
+
+
+def detect_net_info():
+    """返回 (本机局域网 IPv4, 该网段的广播地址)。
+
+    客户端要连的是 **本机 IP**，广播地址只用于 announce 发现 —— 两者不能混，
+    GUI 必须分别显示，否则用户会把 192.168.1.255 当成连接地址。
+    """
+    try:
+        import ipaddress
+        import subprocess
+        dev = None
+        r = subprocess.run(['ip', 'route', 'show', 'default'], capture_output=True,
+                           text=True, timeout=5)
+        parts = r.stdout.split()
+        if 'dev' in parts:
+            i = parts.index('dev')
+            if i + 1 < len(parts):
+                dev = parts[i + 1]
+        out = subprocess.run(['ip', '-4', '-o', 'addr', 'show'], capture_output=True,
+                             text=True, timeout=5)
+        for line in out.stdout.splitlines():
+            p = line.split()
+            if len(p) < 4 or p[2] != 'inet':
+                continue
+            if dev is not None and p[1] != dev:
+                continue
+            iface = ipaddress.IPv4Interface(p[3])
+            if iface.ip.is_loopback:
+                continue
+            return str(iface.ip), str(iface.network.broadcast_address)
+    except Exception as exc:                       # noqa: BLE001
+        log(f'网络信息自动检测失败（回退广播 255.255.255.255）: {type(exc).__name__}: {exc}')
+    return '', '255.255.255.255'
+
+
+def detect_broadcast_addr():
+    """兼容旧调用：只要广播地址。"""
+    return detect_net_info()[1]
+
+
+def parse_args(argv):
+    ap = argparse.ArgumentParser(description='KeShip UDP/TCP 外部通信网关')
+    ap.add_argument('--host', default='0.0.0.0', help='监听地址（默认 0.0.0.0）')
+    ap.add_argument('--port', type=int, default=9900, help='TCP 与 UDP 共用端口（默认 9900）')
+    ap.add_argument('--broadcast-addr', default='auto',
+                    help='announce 广播地址（默认 auto 按网卡推算；也可填 192.168.1.255）')
+    ap.add_argument('--no-announce', action='store_true',
+                    help='关闭 announce 周期广播（广播在 WiFi 上有成本时使用）')
+    ap.add_argument('--max-hz', type=float, default=0.0,
+                    help='出向帧限速（0 = 不限速，按传感器原始频率）')
+    return ap.parse_args(argv)
+
+
+# ============================================================================
+class Catalog:
+    """模型 / 传感器 / 推进器清单。推进器带换算参数（max_force、PWM 范围）。"""
+
+    def __init__(self, node):
+        self.node = node
+        self.models = {}     # name -> {'sensors': [(kind, name)], 'thrusters': [dict]}
+
+    def merge(self, model, sensors=None, thrusters=None):
+        ent = self.models.setdefault(model, {'sensors': [], 'thrusters': []})
+        changed = False
+        for s in sensors or []:
+            key = (s['kind'], s['name'])
+            if key not in ent['sensors']:
+                ent['sensors'].append(key)
+                changed = True
+        for t in thrusters or []:
+            # 兼容两种来源：纯名字字符串，或带参数的 dict
+            if isinstance(t, dict):
+                item = {'name': str(t.get('name', '')),
+                        'max_force_n': float(t.get('max_force_n') or DEFAULT_MAX_FORCE)}
+            else:
+                item = {'name': str(t), 'max_force_n': DEFAULT_MAX_FORCE}
+            if item['name'] and item['name'] not in [x['name'] for x in ent['thrusters']]:
+                ent['thrusters'].append(item)
+                changed = True
+        return changed
+
+    def scan_ros_graph(self):
+        """从 ROS 图补模型（网关可能晚于模型启动）。"""
+        changed = False
+        try:
+            topics = self.node.get_topic_names_and_types()
+        except Exception:                          # noqa: BLE001
+            return False
+        for topic, types in topics:
+            parts = topic.strip('/').split('/')
+            # 推力话题 /keship/thrust/<model>/<tname>：平台侧必有订阅者。
+            # ⚠ 判据必须是「有订阅者」而不是「话题存在」—— 网关自己创建的发布者也会让
+            # 话题出现，若只看存在性，客户端打错的名字会被自己「确认」成合法推进器。
+            if len(parts) == 4 and parts[0] == 'keship' and parts[1] == 'thrust':
+                try:
+                    if self.node.count_subscribers(topic) > 0:
+                        if self.merge(parts[2], thrusters=[{'name': parts[3]}]):
+                            changed = True
+                except Exception:                  # noqa: BLE001
+                    pass
+                continue
+            if len(parts) != 3:
+                continue
+            model, kind, sname = parts
+            if kind not in SENSOR_RATE:
+                continue
+            if not any('sensor_msgs' in t for t in types):
+                continue
+            if self.merge(model, sensors=[{'kind': kind, 'name': sname}]):
+                changed = True
+        return changed
+
+    def snapshot(self):
+        out = []
+        for name, ent in sorted(self.models.items()):
+            out.append({
+                'name': name,
+                'sensors': [{'kind': k, 'name': n, 'rate_hz': SENSOR_RATE.get(k)}
+                            for k, n in ent['sensors']],
+                'thrusters': [{'name': t['name'],
+                               'max_force_n': t['max_force_n'],
+                               'pwm_min_us': PWM_MIN, 'pwm_mid_us': PWM_MID,
+                               'pwm_max_us': PWM_MAX}
+                              for t in ent['thrusters']],
+            })
+        return out
+
+    def summary(self):
+        """announce 用的摘要：只要名字与类型，不含参数。"""
+        return [{'name': name,
+                 'sensors': [k for k, _ in ent['sensors']],
+                 'thrusters': [t['name'] for t in ent['thrusters']]}
+                for name, ent in sorted(self.models.items())]
+
+    def thruster(self, model, tname):
+        for t in self.models.get(model, {}).get('thrusters', []):
+            if t['name'] == tname:
+                return t
+        return None
+
+
+# ============================================================================
+class Conn:
+    """一条 TCP 连接 = 一个客户端 = 一份订阅。"""
+
+    def __init__(self, sock, addr):
+        self.sock = sock
+        self.addr = addr                  # (ip, port) —— TCP 源地址
+        self.buf = b''
+        self.subs = set()                 # 订阅的模型名
+        self.udp_port = None              # 客户端收遥测的 UDP 端口（subscribe 里给）
+        self.tx = deque()                 # 待发送（长度前缀）
+        self.closed = False
+
+    def udp_addr(self):
+        return (self.addr[0], self.udp_port) if self.udp_port else None
+
+
+# ============================================================================
+class NetBridge:
+    def __init__(self, node, catalog, udp_sock, bcast_sock, bcast_addr, port=9900,
+                 announce=True, local_ip=''):
+        self.node = node
+        self.cat = catalog
+        self.udp = udp_sock                # 只发遥测（不 bind 9900）
+        self.bcast_sock = bcast_sock       # 只发 announce
+        self.bcast_addr = (bcast_addr, port)
+        self.port = port
+        self.local_ip = local_ip           # 客户端应连接的地址（不是广播地址）
+        self.announce_on = announce
+
+        self.listen = None                 # TCP 监听 socket
+        self.conns = {}                    # fileno -> Conn
+
+        self.pubs = {}                     # (model, tname) -> publisher
+        self.ch_last = {}                  # (model, tname) -> (last_cmd_mono, ttl_s, value)
+        self.ros_subs = {}                 # (model, kind, sname) -> subscription
+
+        self.seq = 0
+        self.sent = 0
+        self.dropped = 0
+        self.rx_thrust = 0
+        self.acks = 0
+        self.cb_errors = 0
+
+        self._last_scan = 0.0
+        self._last_announce = 0.0
+        self.saw_platform = False
+        self.platform_lost_since = None
+        self._last_platform_check = 0.0
+        self.request_exit = False
+        self.closed = False
+
+    # ---------------- TCP ----------------
+    def open_tcp(self, host):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((host, self.port))
+            s.listen(8)
+        except OSError as exc:
+            log(f'TCP 绑定 {host}:{self.port} 失败（端口占用？）: {exc}')
+            s.close()
+            return False
+        s.setblocking(False)
+        self.listen = s
+        return True
+
+    def poll_network(self):
+        """非阻塞：接受新连接、读已有连接、排空发送队列。"""
+        rlist = []
+        if self.listen is not None:
+            rlist.append(self.listen)
+        for c in self.conns.values():
+            rlist.append(c.sock)
+        if not rlist:
+            return
+        try:
+            ready, _, _ = select.select(rlist, [], [], 0)
+        except (OSError, ValueError):
+            return
+        for s in ready:
+            if s is self.listen:
+                self._accept()
+            else:
+                self._read_conn(s)
+        self._flush_conns()
+
+    def _accept(self):
+        while True:
+            try:
+                s, addr = self.listen.accept()
+            except (BlockingIOError, OSError):
+                return
+            s.setblocking(False)
+            self.conns[s.fileno()] = Conn(s, addr)
+            log(f'TCP 连接 {addr[0]}:{addr[1]}（当前 {len(self.conns)} 个）')
+            self.emit_status()
+
+    def _read_conn(self, s):
+        c = self.conns.get(s.fileno())
+        if c is None:
+            return
+        try:
+            data = s.recv(65536)
+        except (BlockingIOError, InterruptedError):
+            return
+        except OSError as exc:
+            log(f'TCP 读失败 {c.addr}: {exc}')
+            self._close_conn(c)
+            return
+        if not data:
+            self._close_conn(c)
+            return
+        c.buf += data
+        while True:
+            if len(c.buf) < 4:
+                return
+            n = struct.unpack('>I', c.buf[:4])[0]
+            if n == 0 or n > MAX_TCP_FRAME:
+                log(f'TCP 帧长度非法（{n}），断开 {c.addr}')
+                self._close_conn(c)
+                return
+            if len(c.buf) < 4 + n:
+                return
+            body = c.buf[4:4 + n]
+            c.buf = c.buf[4 + n:]
+            try:
+                msg = json.loads(body.decode('utf-8'))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                self.send_tcp(c, self._err_frame('bad_json', f'JSON 解析失败: {exc}'))
+                continue
+            if isinstance(msg, dict):
+                self.handle_tcp(c, msg)
+
+    def _close_conn(self, c):
+        """连接断开 = 订阅失效（无租期、无清理定时器）。"""
+        if c.closed:
+            return
+        c.closed = True
+        for k, v in list(self.conns.items()):
+            if v is c:
+                del self.conns[k]
+                break
+        try:
+            c.sock.close()
+        except OSError:
+            pass
+        if c.subs:
+            log(f'TCP 断开 {c.addr}，订阅失效 {sorted(c.subs)}')
+            # 安全：客户端崩溃/被杀时不会发 release，若它下发的推力（尤其 ttl_ms=0）留着，
+            # 船会一直推。断开即归零该连接订阅过的模型 —— 宁可误停，不可失控。
+            for m in list(c.subs):
+                self.release(m)
+            c.subs.clear()
+        self.emit_status()
+
+    def send_tcp(self, c, frame):
+        if c.closed:
+            return
+        try:
+            blob = json.dumps(frame, separators=(',', ':')).encode('utf-8')
+        except (TypeError, ValueError) as exc:
+            log(f'TCP 序列化失败: {exc}')
+            return
+        if len(blob) > MAX_TCP_FRAME:
+            log(f'TCP 帧过大（{len(blob)} B），丢弃 kind={frame.get("kind")}')
+            return
+        c.tx.append(struct.pack('>I', len(blob)) + blob)
+
+    def _flush_conns(self):
+        for c in list(self.conns.values()):
+            while c.tx:
+                chunk = c.tx[0]
+                try:
+                    n = c.sock.send(chunk)
+                except (BlockingIOError, InterruptedError):
+                    break
+                except OSError as exc:
+                    log(f'TCP 发送失败 {c.addr}: {exc}')
+                    self._close_conn(c)
+                    break                    # 只放弃这条连接，其余照常
+                if n < len(chunk):
+                    c.tx[0] = chunk[n:]
+                    break
+                c.tx.popleft()
+
+    # ---------------- 消息 ----------------
+    def _next_seq(self):
+        self.seq += 1
+        return self.seq
+
+    def _ack(self, c, req, ok=True, **data):
+        frame = {'v': PROTO_V, 'seq': self._next_seq(), 'kind': 'ack', 'ok': ok}
+        if req is not None:
+            frame['req'] = req
+        if data:
+            frame['data'] = data
+        self.send_tcp(c, frame)
+        self.acks += 1
+
+    def _err_frame(self, code, msg, req=None):
+        frame = {'v': PROTO_V, 'seq': self._next_seq(), 'kind': 'error',
+                 'code': code, 'msg': msg}
+        if req is not None:
+            frame['req'] = req
+        return frame
+
+    def handle_tcp(self, c, msg):
+        kind = str(msg.get('kind') or '')
+        if msg.get('v') not in (None, PROTO_V):
+            self.send_tcp(c, self._err_frame(
+                'version_mismatch', f'不支持 v={msg.get("v")}，本网关为 v={PROTO_V}',
+                msg.get('req')))
+            return
+        req = msg.get('req')
+
+        if kind == 'query':
+            self.send_tcp(c, {'v': PROTO_V, 'seq': self._next_seq(),
+                              'kind': 'capabilities', 'req': req,
+                              'data': {'models': self.cat.snapshot()}})
+            return
+
+        if kind == 'subscribe':
+            self._handle_subscribe(c, msg, req)
+            return
+
+        if kind == 'thrust':
+            self._handle_thrust(c, msg, req)
+            return
+
+        if kind == 'release':
+            self._handle_release(c, msg, req)
+            return
+
+        self.send_tcp(c, self._err_frame('unknown_kind', f'未知帧类型 {kind!r}', req))
+
+    def _handle_subscribe(self, c, msg, req):
+        model = str(msg.get('model') or '')
+        if not model:
+            self._ack(c, req, False, code='unknown_model', msg='subscribe 缺 model')
+            return
+        if model not in self.cat.models:
+            self._ack(c, req, False, code='unknown_model',
+                      msg=f'{model} 不存在，可用 {list(self.cat.models)}')
+            return
+        # udp_port：客户端收遥测的端口。缺省 9900（客户端 bind 9900 的情形）
+        try:
+            c.udp_port = int(msg.get('udp_port') or self.port)
+        except (TypeError, ValueError):
+            c.udp_port = self.port
+        c.subs.add(model)
+        log(f'订阅 {model} ← {c.addr}（UDP {c.addr[0]}:{c.udp_port}，'
+            f'当前模型 {sorted(c.subs)}）')
+        self._ack(c, req, True, subscribed=sorted(c.subs),
+                  udp={'host': c.addr[0], 'port': c.udp_port})
+
+    def _handle_thrust(self, c, msg, req):
+        model = str(msg.get('model') or '')
+        tname = str(msg.get('name') or '')
+        if model not in c.subs:
+            self._ack(c, req, False, code='not_subscribed',
+                      msg=f'未订阅 {model}（先发 subscribe）')
+            return
+        thr = self.cat.thruster(model, tname)
+        assumed = False
+        if thr is None:
+            known = [t['name'] for t in self.cat.models.get(model, {}).get('thrusters', [])]
+            if known:
+                # 有能力表但没这个名字 ⇒ 确实是错的
+                self._ack(c, req, False, code='unknown_thruster',
+                          msg=f'{model} 无推进器 {tname!r}，可用 {known}')
+                return
+            # 完全没有推进器信息（/keship/model_ready 未到，如 keship_ctl 加载模型）
+            # ⇒ 放行，用默认最大推力换算，并在 ack 里如实标注 assumed
+            thr = {'name': tname, 'max_force_n': DEFAULT_MAX_FORCE}
+            assumed = True
+            if not getattr(self, '_warned_assumed', False):
+                self._warned_assumed = True
+                log('未收到推进器清单（/keship/model_ready 无数据），'
+                    f'按默认 max_force={DEFAULT_MAX_FORCE:.0f} N 换算，ack 会标注 assumed')
+        data = msg.get('data') or {}
+        if not isinstance(data, dict):
+            data = {}
+        resolved = self._resolve_actuator(thr, data)
+        if resolved is None:
+            return                       # 一个表示都没给 = 未发送，不回 ack
+        newton, used, ignored, clamped = resolved
+        try:
+            ttl_ms = float(data.get('ttl_ms', 0) or 0)
+        except (TypeError, ValueError):
+            ttl_ms = 0.0
+        pub = self.pub(model, tname)
+        if pub is None:
+            return
+        self.publish(pub, newton)
+        self.ch_last[(model, tname)] = (time.monotonic(), ttl_ms / 1000.0, newton)
+        self.rx_thrust += 1
+        self._ack(c, req, True, used=used, ignored=ignored, clamped=clamped,
+                  assumed=assumed, max_force_n=thr['max_force_n'],
+                  applied=self._actuator_triplet(thr, newton))
+
+    @staticmethod
+    def _resolve_actuator(thr, data):
+        """newton / norm / pwm 任给其一；优先级 newton > norm > pwm（与 JSON 字段顺序无关）。"""
+        maxf = thr['max_force_n']
+        used, ignored, newton = None, [], None
+        for key in ('newton', 'norm', 'pwm'):
+            if key in data:
+                if used is None:
+                    used = key
+                    try:
+                        v = float(data[key])
+                    except (TypeError, ValueError):
+                        return None
+                    if key == 'norm':
+                        newton = v * maxf
+                    elif key == 'pwm':
+                        span = PWM_MAX - PWM_MID
+                        newton = (v - PWM_MID) / span * maxf if span else 0.0
+                    else:
+                        newton = v
+                else:
+                    ignored.append(key)
+        if used is None:
+            return None
+        clamped = False
+        if newton > maxf:
+            newton, clamped = maxf, True
+        elif newton < -maxf:
+            newton, clamped = -maxf, True
+        return newton, used, ignored, clamped
+
+    @staticmethod
+    def _actuator_triplet(thr, newton):
+        maxf = thr['max_force_n']
+        norm = newton / maxf if maxf else 0.0
+        pwm = PWM_MID + norm * (PWM_MAX - PWM_MID)
+        return {'newton': newton, 'norm': norm, 'pwm': pwm}
+
+    def _handle_release(self, c, msg, req):
+        model = str(msg.get('model') or '')
+        if model:
+            c.subs.discard(model)
+            self.release(model)
+        else:
+            for m in list(c.subs):
+                self.release(m)
+            c.subs.clear()
+        self._ack(c, req, True, subscribed=sorted(c.subs))
+
+    def emit_status(self):
+        """机器可读的状态行，供 GUI 解析（客户端数 / 端口 / 广播地址）。
+
+        只在状态变化时打印（启动、连接、断开），不做周期输出 —— 避免刷屏。
+        """
+        log(f'STATUS clients={len(self.conns)} port={self.port} '
+            f'broadcast={self.bcast_addr[0]} local={self.local_ip or "-"}')
+
+    # ---------------- 出向遥测（UDP 单播） ----------------
+    def _subscribers(self):
+        """所有订阅了模型且给了 UDP 端口的连接目标。"""
+        targets = []
+        for c in self.conns.values():
+            addr = c.udp_addr()
+            if addr and c.subs:
+                targets.append((addr, c.subs))
+        return targets
+
+    def enqueue(self, frame):
+        """按订阅分发：只发给订阅了该模型的客户端；没人订阅直接丢（不积压）。"""
+        model = frame.get('model')
+        targets = [a for a, subs in self._subscribers() if model in subs]
+        if not targets:
+            self.dropped += 1
+            return
+        try:
+            blob = json.dumps(frame, separators=(',', ':')).encode('utf-8')
+        except (TypeError, ValueError) as exc:
+            log(f'序列化失败，丢弃一帧: {exc}')
+            return
+        if len(blob) > MAX_DGRAM:
+            self.dropped += 1
+            log(f'帧超过 {MAX_DGRAM} B（{len(blob)} B），丢弃 kind={frame.get("kind")}')
+            return
+        for addr in targets:
+            try:
+                self.udp.sendto(blob, addr)
+                self.sent += 1
+            except OSError as exc:
+                log(f'UDP 发送失败（{addr}）: {exc}')
+
+    def announce_tick(self, now):
+        if not self.announce_on or self.bcast_sock is None:
+            return
+        if now - self._last_announce < ANNOUNCE_SEC:
+            return
+        self._last_announce = now
+        frame = {'v': PROTO_V, 'seq': self._next_seq(), 'kind': 'announce',
+                 'data': {'models': self.cat.summary()}}
+        try:
+            blob = json.dumps(frame, separators=(',', ':')).encode('utf-8')
+            self.bcast_sock.sendto(blob, self.bcast_addr)
+        except OSError as exc:
+            log(f'announce 广播失败（{self.bcast_addr}）: {exc}')
+
+    # ---------------- 推力 ----------------
+    def pub(self, model, tname):
+        key = (model, tname)
+        p = self.pubs.get(key)
+        if p is not None:
+            return p
+        try:
+            from std_msgs.msg import Float64
+        except ImportError:
+            log('找不到 std_msgs.msg.Float64，无法创建推力发布器')
+            return None
+        topic = f'/keship/thrust/{model}/{tname}'
+        try:
+            p = self.node.create_publisher(Float64, topic, 10)
+        except Exception as exc:                   # noqa: BLE001
+            log(f'创建发布器 {topic} 失败: {exc}')
+            return None
+        self.pubs[key] = p
+        log(f'创建推力发布器 {topic}')
+        return p
+
+    def publish(self, p, value):
+        from std_msgs.msg import Float64
+        msg = Float64()
+        msg.data = float(value)
+        p.publish(msg)
+
+    def release(self, model):
+        for key in list(self.ch_last):
+            if model and key[0] != model:
+                continue
+            _ts, _ttl, value = self.ch_last.pop(key)
+            p = self.pubs.pop(key, None)
+            if p is not None and value != 0.0:
+                try:
+                    self.publish(p, 0.0)
+                except Exception as exc:           # noqa: BLE001
+                    log(f'归零失败 {key}: {exc}')
+            if p is not None:
+                try:
+                    self.node.destroy_publisher(p)
+                except Exception:                   # noqa: BLE001
+                    pass
+        if model:
+            log(f'释放 {model}（推力归零，发布器已撤销）')
+
+    def check_leases(self):
+        now = time.monotonic()
+        for key, (ts, ttl, value) in list(self.ch_last.items()):
+            if ttl <= 0:
+                continue
+            if now - ts <= ttl:
+                continue
+            p = self.pubs.get(key)
+            if p is not None and value != 0.0:
+                try:
+                    self.publish(p, 0.0)
+                    log(f'租期到期（{ttl*1000:.0f} ms），/keship/thrust/{key[0]}/{key[1]} 归零')
+                except Exception as exc:           # noqa: BLE001
+                    log(f'租期归零失败 {key}: {exc}')
+            self.ch_last[key] = (now, 0.0, 0.0)
+
+    # ---------------- 周期任务 ----------------
+    def maybe_rescan(self, now):
+        if now - self._last_scan < RESCAN_SEC:
+            return
+        self._last_scan = now
+        try:
+            if self.cat.scan_ros_graph():
+                log(f'重扫发现变化，当前 {len(self.cat.models)} 个模型')
+                self.sync_subscriptions()
+        except Exception as exc:                    # noqa: BLE001
+            log(f'重扫异常（跳过本轮）: {type(exc).__name__}: {exc}')
+
+    def check_platform_alive(self, now):
+        if now - self._last_platform_check < PLATFORM_CHECK_SEC:
+            return
+        self._last_platform_check = now
+        try:
+            n_pub = self.node.count_publishers('/keship/model_ready')
+        except Exception:                           # noqa: BLE001
+            return
+        if n_pub > 0:
+            self.saw_platform = True
+            self.platform_lost_since = None
+            return
+        if not self.saw_platform:
+            return
+        if self.platform_lost_since is None:
+            self.platform_lost_since = now
+            log('未检测到 KeShip（/keship/model_ready 无 publisher），开始计时')
+            return
+        if now - self.platform_lost_since >= PLATFORM_GRACE_SEC:
+            log(f'KeShip 已退出超过 {PLATFORM_GRACE_SEC:.0f}s，网关自行停止（推力归零）')
+            self.request_exit = True
+
+    def sync_subscriptions(self):
+        from sensor_msgs.msg import Imu, NavSatFix, MagneticField
+        from rclpy.qos import qos_profile_sensor_data
+        cls = {'imu': Imu, 'navsat': NavSatFix, 'magnetometer': MagneticField}
+        want = set()
+        for model, ent in self.cat.models.items():
+            for kind, sname in ent['sensors']:
+                want.add((model, kind, sname))
+        for key in list(self.ros_subs):
+            if key not in want:
+                try:
+                    self.node.destroy_subscription(self.ros_subs.pop(key))
+                except Exception:                   # noqa: BLE001
+                    self.ros_subs.pop(key, None)
+                log(f'撤销订阅 /{key[0]}/{key[1]}/{key[2]}')
+        for model, kind, sname in sorted(want - set(self.ros_subs)):
+            msg_cls = cls.get(kind)
+            if msg_cls is None:
+                continue
+            topic = f'/{model}/{kind}/{sname}'
+            try:
+                # 必须用 sensor data QoS（BEST_EFFORT）：sensor 话题通常以 BEST_EFFORT 发布，
+                # 用默认 RELIABLE 订阅会 QoS 不兼容 ⇒ 订阅建立成功但**收不到任何数据**。
+                sub = self.node.create_subscription(
+                    msg_cls, topic, self.make_cb(kind, model, sname),
+                    qos_profile_sensor_data)
+            except Exception as exc:                # noqa: BLE001
+                log(f'订阅 {topic} 失败: {exc}')
+                continue
+            self.ros_subs[(model, kind, sname)] = sub
+            log(f'订阅 {topic}')
+
+    def make_cb(self, kind, model, sname):
+        def cb(msg):
+            try:
+                self._build_frame(kind, model, sname, msg)
+            except Exception as exc:               # noqa: BLE001
+                self.cb_errors += 1
+                if self.cb_errors <= 5 or self.cb_errors % 200 == 0:
+                    log(f'回调异常（{kind}/{model}/{sname}），跳过该帧，'
+                        f'累计 {self.cb_errors}: {type(exc).__name__}: {exc}')
+        return cb
+
+    def _build_frame(self, kind, model, sname, msg):
+        frame = {'v': PROTO_V, 'seq': self._next_seq(), 'kind': kind,
+                 'model': model, 'name': sname}
+        hdr_stamp = getattr(getattr(msg, 'header', None), 'stamp', None)
+        if hdr_stamp is not None:
+            frame['stamp'] = {'sec': hdr_stamp.sec, 'nanosec': hdr_stamp.nanosec}
+        if kind == 'imu':
+            frame['data'] = {
+                'angular_velocity': {'x': msg.angular_velocity.x,
+                                     'y': msg.angular_velocity.y,
+                                     'z': msg.angular_velocity.z},
+                'linear_acceleration': {'x': msg.linear_acceleration.x,
+                                        'y': msg.linear_acceleration.y,
+                                        'z': msg.linear_acceleration.z},
+                'orientation': {'x': msg.orientation.x, 'y': msg.orientation.y,
+                                'z': msg.orientation.z, 'w': msg.orientation.w},
+            }
+        elif kind == 'navsat':
+            st = getattr(msg, 'status', None)
+            frame['data'] = {'latitude': msg.latitude, 'longitude': msg.longitude,
+                             'altitude': msg.altitude,
+                             'status': int(getattr(st, 'status', 0)),
+                             'service': int(getattr(st, 'service', 0))}
+        elif kind == 'magnetometer':
+            frame['data'] = {'field': {'x': msg.magnetic_field.x,
+                                       'y': msg.magnetic_field.y,
+                                       'z': msg.magnetic_field.z}}
+        self.enqueue(frame)
+
+    # ---------------- 生命周期 ----------------
+    def shutdown(self):
+        if self.closed:
+            return
+        self.closed = True
+        for key, (_ts, _ttl, value) in list(self.ch_last.items()):
+            if value != 0.0 and key in self.pubs:
+                try:
+                    self.publish(self.pubs[key], 0.0)
+                    log(f'退出归零 /keship/thrust/{key[0]}/{key[1]}')
+                except Exception as exc:            # noqa: BLE001
+                    log(f'退出归零失败 {key}: {exc}')
+        for c in list(self.conns.values()):
+            self._close_conn(c)
+        if self.listen is not None:
+            try:
+                self.listen.close()
+            except OSError:
+                pass
+        log(f'统计：出向 {self.sent} 帧 / 丢弃 {self.dropped} / 推力 {self.rx_thrust}'
+            f' / ack {self.acks} / 回调异常 {self.cb_errors}')
+
+
+# ============================================================================
+def on_model_ready(bridge, msg):
+    try:
+        data = json.loads(msg.data)
+    except json.JSONDecodeError:
+        return
+    event = data.get('event', '')
+    name = data.get('name', '')
+    if not name:
+        return
+    if event == 'spawn':
+        sensors = [{'kind': str(s.get('type', '')).lower(), 'name': s.get('name', '')}
+                   for s in data.get('sensors') or []
+                   if s.get('type') and s.get('name')]
+        sensors = [s for s in sensors if s['kind'] in SENSOR_RATE]
+        changed = bridge.cat.merge(name, sensors=sensors,
+                                   thrusters=data.get('thrusters') or [])
+        bridge.node.get_logger().info(f'model_ready spawn: {name}')
+    elif event == 'delete':
+        ent = bridge.cat.models.pop(name, None)
+        changed = ent is not None
+        bridge.release(name)
+        for c in bridge.conns.values():
+            c.subs.discard(name)
+        for key in list(bridge.ros_subs):
+            if key[0] == name:
+                try:
+                    bridge.node.destroy_subscription(bridge.ros_subs.pop(key))
+                except Exception:                   # noqa: BLE001
+                    bridge.ros_subs.pop(key, None)
+    else:
+        return
+    if changed:
+        bridge.sync_subscriptions()
+
+
+# ============================================================================
+def main(argv=None):
+    args = parse_args(argv if argv is not None else sys.argv[1:])
+
+    # UDP 只用于发出向遥测（绑定随机端口即可，不占 9900）
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.bind(('', 0))
+    udp.setblocking(False)
+
+    bcast_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    bcast_sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    bcast_sock.bind(('', 0))
+    bcast_sock.setblocking(False)
+
+    bcast_addr = args.broadcast_addr
+    local_ip, auto_bcast = detect_net_info()
+    if str(bcast_addr).strip().lower() == 'auto':
+        bcast_addr = auto_bcast
+        log(f'网络自动检测：本机 {local_ip or "未知"}，广播 {bcast_addr}')
+
+    import rclpy
+    rclpy.init(args=[])
+    node = rclpy.create_node('keship_net_bridge')
+    catalog = Catalog(node)
+    bridge = NetBridge(node, catalog, udp, bcast_sock, bcast_addr,
+                       port=args.port, announce=not args.no_announce,
+                       local_ip=local_ip)
+
+    if not bridge.open_tcp(args.host):
+        return 1
+
+    log(f'监听 tcp://{args.host}:{args.port}（控制/查询）+ udp 遥测单播')
+    if bridge.announce_on:
+        log(f'announce 广播 → {bcast_addr}:{args.port}（每 {ANNOUNCE_SEC:.0f}s，仅摘要）')
+    else:
+        log('announce 广播已关闭')
+    bridge.emit_status()
+
+    from std_msgs.msg import String
+    node.create_subscription(String, '/keship/model_ready',
+                             lambda m: on_model_ready(bridge, m), 10)
+
+    if catalog.scan_ros_graph():
+        bridge.sync_subscriptions()
+    log(f'初始能力：{len(catalog.models)} 个模型')
+
+    def _on_sigterm(_signum, _frame):
+        try:
+            bridge.shutdown()
+        finally:
+            os._exit(0)
+
+    signal.signal(signal.SIGTERM, _on_sigterm)
+
+    try:
+        while rclpy.ok():
+            # 每轮必须把积压的回调尽量排空：`spin_once` 一次只执行**一个**回调，
+            # 若每 50 ms 只 spin 一次，回调处理能力上限就是 20 Hz ——
+            # 100 Hz 的 IMU 会被削到 10~20 Hz（实测客户端 IMU 与 GNSS 帧数变成 1:1 即此症状）。
+            for _ in range(40):
+                rclpy.spin_once(node, timeout_sec=0)
+            bridge.poll_network()
+            now = time.monotonic()
+            bridge.check_leases()
+            bridge.maybe_rescan(now)
+            bridge.check_platform_alive(now)
+            bridge.announce_tick(now)
+            if bridge.request_exit:
+                break
+            time.sleep(LOOP_SEC)
+    except KeyboardInterrupt:
+        log('收到中断信号，准备退出')
+    except Exception as exc:                        # noqa: BLE001
+        log(f'主循环异常退出: {type(exc).__name__}: {exc}')
+    finally:
+        bridge.shutdown()
+        try:
+            rclpy.shutdown()
+        except Exception:                           # noqa: BLE001
+            pass
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
