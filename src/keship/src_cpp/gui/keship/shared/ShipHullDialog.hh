@@ -17,6 +17,7 @@
 
 #include "ShipHullGenerator.hh"
 #include "ModelManager.hh"
+#include "Hs01GuideHtml.hh"
 
 class QWidget;
 class DraftVolumeChart;   ///< 定义在 ShipHullDialog.cc（静水力曲线小图）
@@ -55,6 +56,7 @@ class ShipHullDialog : public QDialog {
   void onTypeChanged();
   void onParamChanged();
   void onShowLinesPlan();
+  void onShowGuide();
   void onSpawn();
 
  private:

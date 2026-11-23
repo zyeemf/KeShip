@@ -8,6 +8,7 @@
 #include "LinesPlanDialog.hh"
 
 #include <QCheckBox>
+#include <QDialog>
 #include <QFormLayout>
 #include <QFrame>
 #include <QGridLayout>
@@ -17,10 +18,15 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QScrollArea>
+#include <QTextBrowser>
+#include <QTextDocument>
+#include <QRegularExpression>
+#include <QFont>
 #include <QVBoxLayout>
 #include <QtMath>
 
 #include <algorithm>
+#include <cstdio>
 #include <vector>
 
 using keship::ShipHullSpec;
@@ -135,6 +141,15 @@ ShipHullDialog::ShipHullDialog(const QStringList &_instanceNames, QWidget *_pare
 
 void ShipHullDialog::setupUI() {
   auto *outer = new QVBoxLayout(this);
+
+  // 实验指导书入口放在对话框最顶端，学生一打开就能看到（P-14，照 SD-10 试点）。
+  auto *guideRow = new QHBoxLayout();
+  auto *guideBtn = new QPushButton("实验指导书…", this);
+  guideBtn->setObjectName("hs01GuideBtn");
+  guideBtn->setToolTip("在 KeShip 内查看 HS-01 完整指导书：原理、步骤、口径说明、附录");
+  guideRow->addWidget(guideBtn);
+  guideRow->addStretch();
+  outer->addLayout(guideRow);
 
   /// 内容较高（船型参数 + 静水力 + 生成设置 + 水动力），放进滚动区，
   /// 小屏幕也不会挤掉底部按钮
@@ -464,6 +479,7 @@ void ShipHullDialog::setupUI() {
 
   quadWidget_->setVisible(false);   // 默认轻量档：二次项行隐藏
   connect(linesBtn, &QPushButton::clicked, this, &ShipHullDialog::onShowLinesPlan);
+  connect(guideBtn, &QPushButton::clicked, this, &ShipHullDialog::onShowGuide);
   connect(spawnBtn_, &QPushButton::clicked, this, &ShipHullDialog::onSpawn);
   connect(closeBtn_, &QPushButton::clicked, this, &QDialog::close);
 }
@@ -624,6 +640,54 @@ void ShipHullDialog::onShowLinesPlan() {
   dlg->setAttribute(Qt::WA_DeleteOnClose);
   dlg->setWindowFlags(dlg->windowFlags() | Qt::Window);
   dlg->show();
+}
+
+// 实验指导书（P-14）：照 SD-10 的 onShowGuide() 自渲染做法，
+// 不写临时文件、不调外部浏览器、非模态 show() 以免阻塞驱动定时器。
+// 公式/插图资源由 gen_guide.py 在生成期抽成 kGuideSvgs[]，这里只 addResource。
+void ShipHullDialog::onShowGuide() {
+  auto *dlg = new QDialog(this);
+  dlg->setAttribute(Qt::WA_DeleteOnClose);
+  dlg->setWindowTitle("实验指导书 · HS-01 型线图与静水力曲线");
+  dlg->resize(1000, 760);
+  auto *lay = new QVBoxLayout(dlg);
+  lay->setContentsMargins(0, 0, 0, 0);
+
+  auto *view = new QTextBrowser(dlg);
+  view->setOpenExternalLinks(false);
+  lay->addWidget(view);
+
+  QTextDocument *doc = view->document();
+  doc->setDefaultFont(QFont(QStringLiteral("Sans Serif"), 10));
+
+  const QString html = QString::fromUtf8(keship::hs01_guide::kGuideHtml);
+  QString out = html;
+  const QRegularExpression styleRe(
+      QStringLiteral("<style[^>]*>(.*?)</style>"),
+      QRegularExpression::DotMatchesEverythingOption);
+  const QRegularExpressionMatch sm = styleRe.match(html);
+  if (sm.hasMatch()) {
+    doc->setDefaultStyleSheet(sm.captured(1));
+    out.remove(sm.capturedStart(), sm.capturedLength());
+  }
+
+  int loaded = 0, failed = 0;
+  for (std::size_t i = 0; i < keship::hs01_guide::kGuideSvgCount; ++i) {
+    const auto &r = keship::hs01_guide::kGuideSvgs[i];
+    const QImage img = QImage::fromData(QByteArray(r.svg), "SVG");
+    if (img.isNull()) {
+      ++failed;
+      continue;
+    }
+    doc->addResource(QTextDocument::ImageResource,
+                     QUrl(QString::fromUtf8(r.url)), img);
+    ++loaded;
+  }
+  doc->setHtml(out);
+  view->moveCursor(QTextCursor::Start);
+  dlg->show();
+  std::fprintf(stderr, "[HS-01] 实验指导书：资源 %d/%zu 加载，失败 %d\n",
+               loaded, keship::hs01_guide::kGuideSvgCount, failed);
 }
 
 std::string ShipHullDialog::modelName() const {

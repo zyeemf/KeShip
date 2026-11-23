@@ -58,7 +58,7 @@ def normalize_tex(tex):
     tex = tex.replace(r"\left", "").replace(r"\right", "")
     # \lvert/\rvert 用于避开 Markdown 表格的裸竖线；mathtext 只认普通 |。
     tex = tex.replace(r"\lvert", "|").replace(r"\rvert", "|")
-    tex = tex.replace(r"\%", "%")
+    # 保留 \%：mathtext 把裸 % 当注释符，1\% 会被截成 1（1% 容差显示成 100%）
     tex = re.sub(r"\\le\b", r"\\leq", tex)
     tex = re.sub(r"\\ge\b", r"\\geq", tex)
     tex = re.sub(r"\\frac(\d)(\d)", r"\\frac{\1}{\2}", tex)
