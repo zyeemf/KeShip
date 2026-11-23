@@ -54,7 +54,9 @@ check "QML Tab 新名称（自由任务+教学实验）" 2 "$(grep -cE 'qsTr\("(
 check "QML 行内菜单拆分（模型/水域/子世界）" 3 "$(grep -cE 'id: (modelRowMenu|waterRowMenu|subRowMenu)' "$QML")"
 check "StyledMenu 统一样式组件" 1 "$(grep -c 'component StyledMenu:' "$QML")"
 check "StyledMenuItem 条目组件" 1 "$(grep -c 'component StyledMenuItem:' "$QML")"
-check "菜单项全部使用 StyledMenuItem" 25 "$(grep -c '^ *StyledMenuItem {' "$QML")"
+# 基线随菜单增删同步：2026-09-17 建的 25 条，之后「通信▾」（2026-11-20，+9）与
+# 「帮助▾」（2026-11-23，+2）未同步 ⇒ 本项一直误报不符。现改为 36 并核对为实测值。
+check "菜单项全部使用 StyledMenuItem" 36 "$(grep -c '^ *StyledMenuItem {' "$QML")"
 check "旧 rowMenu 已移除" 0 "$(grep -c 'id: rowMenu' "$QML")"
 # 崩溃红线：Qt 5.15 下 Menu 覆盖 delegate 会导致 QML 创建期 segfault（2026-09-17 实测）
 check "Menu 未覆盖 delegate（红线，必须 0）" 0 "$(grep -c 'delegate: MenuItem' "$QML")"

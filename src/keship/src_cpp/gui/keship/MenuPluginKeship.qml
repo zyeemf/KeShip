@@ -214,6 +214,9 @@ Rectangle {
             border.color: theme.borderMenu
             border.width: 1
             radius: theme.radiusPanel
+            // 圆角必须开抗锯齿：默认 false 时 GPU 渲染（WSLg）下圆角边缘会出现
+            // 黑点/杂色像素（2026-11-22 张老师截图发现；离屏软件渲染看不到）
+            antialiasing: true
         }
     }
 
@@ -230,6 +233,7 @@ Rectangle {
             implicitWidth: 150
             implicitHeight: 30
             radius: theme.radiusMenu
+            antialiasing: true          // 同上：不开启时 GPU 渲染的圆角出现黑点
             color: !mi.enabled   ? theme.disabledBg :
                    mi.highlighted ? theme.primary :
                    mi.hovered     ? theme.primaryHover : theme.surface
@@ -312,30 +316,67 @@ Rectangle {
         spacing: 0
 
         /// 标题栏（单击切换 Tab，双击收起/展开面板）
-        Row {
+        /// 2026-11-23：本行由 Row 改为 Item，右端承载「帮助 ▾」。
+        /// 帮助是全局功能，故与 Tab 同级、常驻本行最右端；若放进 Tab1 的按钮行，
+        /// 切到「教学实验」后即不可见（学生做实验主要在那一页）。
+        /// 不把它做成第三个 TitleButton —— 页签会切页面，而帮助是菜单。
+        Item {
             id: titleBar
             width: parent.width
-            spacing: 6
+            height: theme.hStandard
 
-            TitleButton {
-                title: qsTr("自由任务")
-                active: root.tabBarCurrent == 0
-                onClicked: {
-                    // 单击只切 Tab；折叠/展开交给双击
-                    // 若单击也展开，双击会先展开再折叠、互相抵消，表现为双击折叠失效
-                    root.tabBarCurrent = 0;
+            /// 两个 Tab 按钮原样保留：单击切 Tab、双击折叠，逻辑一字未动
+            Row {
+                id: titleTabs
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 6
+
+                TitleButton {
+                    title: qsTr("自由任务")
+                    active: root.tabBarCurrent == 0
+                    onClicked: {
+                        // 单击只切 Tab；折叠/展开交给双击
+                        // 若单击也展开，双击会先展开再折叠、互相抵消，表现为双击折叠失效
+                        root.tabBarCurrent = 0;
+                    }
+                    onDoubleClicked: root.toggleCollapsed()
                 }
-                onDoubleClicked: root.toggleCollapsed()
+                TitleButton {
+                    title: qsTr("教学实验")
+                    active: root.tabBarCurrent == 1
+                    onClicked: {
+                        // 单击只切 Tab；折叠/展开交给双击
+                        // 若单击也展开，双击会先展开再折叠、互相抵消，表现为双击折叠失效
+                        root.tabBarCurrent = 1;
+                    }
+                    onDoubleClicked: root.toggleCollapsed()
+                }
             }
-            TitleButton {
-                title: qsTr("教学实验")
-                active: root.tabBarCurrent == 1
-                onClicked: {
-                    // 单击只切 Tab；折叠/展开交给双击
-                    // 若单击也展开，双击会先展开再折叠、互相抵消，表现为双击折叠失效
-                    root.tabBarCurrent = 1;
+
+            /// 帮助入口（2026-11-23 新增）：与 Tab 同层、靠右
+            CustomButton {
+                id: helpBtn
+                text: qsTr("帮助 ▾")
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                onClicked: helpMenu.popup()
+            }
+
+            /// 「帮助」下拉：版本信息 / 使用说明
+            StyledMenu {
+                id: helpMenu
+                /// 菜单挂在窗口最右侧，若从按钮左边缘向右展开会超出右边界被裁切
+                /// （与 commMenu 同样的处理：左移留出余地）
+                x: -96
+                StyledMenuItem {
+                    text: qsTr("版本信息…")
+                    onTriggered: { helpMenu.close(); MenuPluginKeship.OnBtn_About(); }
                 }
-                onDoubleClicked: root.toggleCollapsed()
+                StyledMenuItem {
+                    text: qsTr("使用说明")
+                    onTriggered: { helpMenu.close(); MenuPluginKeship.OnBtn_Help(); }
+                }
             }
         }
 
@@ -397,6 +438,13 @@ Rectangle {
                                 text: qsTr("视图 ▾")
                                 onClicked: { viewMenu.popup() }
                             }
+                            /// 外部通信（UDP 网关）入口 —— 2026-11-20 新增。
+                            /// 注意：菜单本体写在下方 StyledMenu，这里是唯一的触发按钮，
+                            /// 漏了它就等于菜单不存在（本轮就是这么漏过一次）。
+                            CustomButton {
+                                text: qsTr("通信 ▾")
+                                onClicked: { commMenu.popup() }
+                            }
                         }
                     }
 
@@ -433,6 +481,67 @@ Rectangle {
                                 viewMenu.close();
                                 MenuPluginKeship.OnToggleStructVisual();
                             }
+                        }
+                    }
+
+                    /// "外部通信"下拉：UDP 网关开关（2026-11-20 新增）
+                    /// 网关是独立子进程（launch/keship_net_bridge），默认不启动；
+                    /// 关闭 KeShip 时随 QProcess 析构自动终止，无需额外清理。
+                    /// 勾选态用文本前缀表示 —— 不用 checkable，避免与属性绑定冲突。
+                    StyledMenu {
+                        id: commMenu
+                        /// 该菜单挂在最右侧按钮下方，若从按钮左边缘向右展开会超出窗口右边界
+                        /// 被裁切（2026-11-22 截图确认）。左移使其右侧留出余地。
+                        x: -96
+                        StyledMenuItem {
+                            text: MenuPluginKeship.gatewayRunning
+                                  ? qsTr("停止网关")
+                                  : qsTr("启动网关")
+                            onTriggered: {
+                                commMenu.close();
+                                MenuPluginKeship.OnBtn_ToggleGateway();
+                            }
+                        }
+                        /// v2：不再有「广播/单播」选择 —— 遥测固定走 UDP 单播（按订阅分发），
+                        /// 控制与查询固定走 TCP；announce 广播由网关默认开启。
+                        StyledSeparator {}
+                        StyledMenuItem {
+                            text: MenuPluginKeship.gatewayRunning
+                                  ? qsTr("运行中 · %1 个客户端")
+                                        .arg(MenuPluginKeship.gatewayClients)
+                                  : qsTr("已停止")
+                            enabled: false
+                        }
+                        StyledMenuItem {
+                            /// 本机与跨机分两行写：代码示例默认连 127.0.0.1，
+                            /// 若菜单只显示局域网 IP，学生会以为本机也得填它（2026-11-22 张老师指出）。
+                            text: MenuPluginKeship.gatewayRunning
+                                  ? qsTr("本机 127.0.0.1:%1").arg(MenuPluginKeship.gatewayPort)
+                                  : qsTr("端口 9900")
+                            enabled: false
+                        }
+                        StyledMenuItem {
+                            text: MenuPluginKeship.gatewayRunning
+                                  ? qsTr("跨机 %1").arg(MenuPluginKeship.gatewayConnectAddr || "—")
+                                  : qsTr("　（启动后显示）")
+                            enabled: false
+                        }
+                        StyledMenuItem {
+                            /// 用全角空格做视觉缩进；写成「收数据/发指令」而非「接收/发送」，
+                            /// 从客户端视角描述，学生才知道自己该做什么。
+                            text: qsTr("　收数据用 UDP")
+                            enabled: false
+                        }
+                        StyledMenuItem {
+                            text: qsTr("　发指令用 TCP")
+                            enabled: false
+                        }
+                        StyledMenuItem {
+                            /// 「发现用」是给学生的限定词：说明它不是连接地址。
+                            /// 菜单不放长解释，详细用法见 doc/SL-11/接口设计_v2.md。
+                            text: qsTr("广播 %1（发现用）")
+                                  .arg(MenuPluginKeship.gatewayBroadcastAddr || "—")
+                            enabled: false
                         }
                     }
 
