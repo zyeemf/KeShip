@@ -13,6 +13,7 @@
 
 import argparse
 import json
+import math
 import os
 import select
 import signal
@@ -35,6 +36,58 @@ DEFAULT_MAX_FORCE = 200.0   # 推进器最大推力缺省值（N），capabiliti
 PWM_MIN, PWM_MID, PWM_MAX = 1000, 1500, 2000
 
 SENSOR_RATE = {'imu': 100, 'navsat': 10, 'magnetometer': 10}   # 仅用于 capabilities 展示
+
+# ============================================================================
+# 教学模式（定长二进制通道）
+#
+# 为「只学过 TcpClient / NetworkStream / BitConverter」的学生准备：不用 JSON、
+# 不用长度前缀，收发的都是定长字节数组，用 BitConverter 读即可。
+#
+#   TCP 9901  命令 32 B / 响应 32 B（QUERY 响应后跟 N×64 B 模型表）
+#   UDP 9902  遥测 64 B（IMU / GNSS 各一帧）
+#
+# 字节序：**小端**（与学生端 BitConverter 的本机字节序一致）。
+# 现有 JSON 通道（TCP/UDP 9900）**完全不受影响**，两者互不干扰。
+# ============================================================================
+TEACH_MAGIC = 0x4B534831        # 'KSH1'，防止误连/乱发数据
+TEACH_FRAME = 32                # 命令帧与响应帧的定长
+TEACH_MODEL_REC = 64            # QUERY 响应里每个模型的定长记录
+TEACH_TLM = 64                  # UDP 遥测帧定长
+TEACH_DEFAULT_UDP = 9902        # 学生收遥测的缺省端口（可在 SUBSCRIBE 里改）
+TEACH_DEFAULT_PORT = 9901       # 教学通道 TCP 端口
+
+TCMD_QUERY, TCMD_SUBSCRIBE, TCMD_THRUST, TCMD_RELEASE = 1, 2, 3, 4
+TERR_OK = 0
+TERR_NOT_SUB = 1                # 未订阅就发推力
+TERR_BAD_MODEL = 2              # 模型序号越界
+TERR_BAD_THRUSTER = 3           # 推进器序号越界（该模型没有这个推进器）
+TERR_BAD_MAGIC = 4              # 首 4 字节不是 KSH1
+TERR_BAD_CMD = 5                # 命令码未知
+TERR_BAD_VALUE = 6              # 数值非法（NaN 等）
+
+_M_PER_DEG_LAT = 111320.0       # 纬度 1 度 ≈ 米（短程平面近似）
+
+
+def quat_to_euler_deg(x, y, z, w):
+    """四元数 → (roll, pitch, yaw)，单位度，ZYX 顺序。给学生端省掉这段数学。"""
+    n = math.sqrt(x * x + y * y + z * z + w * w)
+    if n > 1e-9:
+        x, y, z, w = x / n, y / n, z / n, w / n
+    sinr = 2.0 * (w * x + y * z)
+    cosr = 1.0 - 2.0 * (x * x + y * y)
+    roll = math.atan2(sinr, cosr)
+    sinp = 2.0 * (w * y - z * x)
+    pitch = math.copysign(math.pi / 2, sinp) if abs(sinp) >= 1.0 else math.asin(sinp)
+    siny = 2.0 * (w * z + x * y)
+    cosy = 1.0 - 2.0 * (y * y + z * z)
+    yaw = math.atan2(siny, cosy)
+    return math.degrees(roll), math.degrees(pitch), math.degrees(yaw)
+
+
+def _pad_ascii(text, width):
+    """把字符串塞进定长 ASCII 字段（截断到 width-1，尾部补 \\0）。"""
+    raw = str(text or '').encode('ascii', 'replace')[:width - 1]
+    return raw + b'\0' * (width - len(raw))
 
 
 def log(msg):
@@ -75,6 +128,25 @@ def detect_net_info():
     return '', '255.255.255.255'
 
 
+def resolve_host_ip():
+    """取本机默认网关地址（WSL NAT 下即 Windows 的 vEthernet 地址）。
+
+    WSL2 NAT 模式下，Windows 经 127.0.0.1 连进来时 TCP 对端显示为回环；
+    若遥测按对端地址回发，就发到了 WSL 自身。每次启动现读、不写死
+    （HNS 重启后网段可能变）。解析失败返回 ""（调用方退回原行为）。
+    """
+    try:
+        with open('/proc/net/route', 'r', encoding='utf-8') as fp:
+            for line in fp.readlines()[1:]:
+                cols = line.split()
+                if len(cols) >= 3 and cols[1] == '00000000' and cols[2] != '00000000':
+                    gw = int(cols[2], 16)
+                    return '.'.join(str((gw >> s) & 0xFF) for s in (0, 8, 16, 24))
+    except OSError:
+        pass
+    return ''
+
+
 def detect_broadcast_addr():
     """兼容旧调用：只要广播地址。"""
     return detect_net_info()[1]
@@ -90,6 +162,12 @@ def parse_args(argv):
                     help='关闭 announce 周期广播（广播在 WiFi 上有成本时使用）')
     ap.add_argument('--max-hz', type=float, default=0.0,
                     help='出向帧限速（0 = 不限速，按传感器原始频率）')
+    ap.add_argument('--teaching-port', type=int, default=TEACH_DEFAULT_PORT,
+                    help=f'教学模式 TCP 端口（定长二进制，供学生用 BitConverter 收发；'
+                         f'0 = 关闭，默认 {TEACH_DEFAULT_PORT}）')
+    ap.add_argument('--tlm-host', default='auto',
+                    help='遥测 UDP 的对端主机：auto = 默认网关（WSL NAT 下即 Windows 侧）；'
+                         'direct = 不替换，按 TCP 对端地址；也可填具体 IP')
     return ap.parse_args(argv)
 
 
@@ -183,16 +261,22 @@ class Catalog:
 
 # ============================================================================
 class Conn:
-    """一条 TCP 连接 = 一个客户端 = 一份订阅。"""
+    """一条 TCP 连接 = 一个客户端 = 一份订阅。
 
-    def __init__(self, sock, addr):
+    teach=True 时走教学模式：定长 32 B 命令帧、无长度前缀、无 JSON。
+    """
+
+    def __init__(self, sock, addr, teach=False):
         self.sock = sock
         self.addr = addr                  # (ip, port) —— TCP 源地址
         self.buf = b''
         self.subs = set()                 # 订阅的模型名
         self.udp_port = None              # 客户端收遥测的 UDP 端口（subscribe 里给）
-        self.tx = deque()                 # 待发送（长度前缀）
+        self.tx = deque()                 # 待发送
         self.closed = False
+        self.teach = teach                # 教学模式连接
+        self.origin = None                # 教学 GNSS 的局部原点 (lat, lon)，首帧设定
+        self.teach_bad = 0                # 连续坏帧计数（超过就断开，避免错位跑飞）
 
     def udp_addr(self):
         return (self.addr[0], self.udp_port) if self.udp_port else None
@@ -201,7 +285,7 @@ class Conn:
 # ============================================================================
 class NetBridge:
     def __init__(self, node, catalog, udp_sock, bcast_sock, bcast_addr, port=9900,
-                 announce=True, local_ip=''):
+                 announce=True, local_ip='', teach_port=None, tlm_host=''):
         self.node = node
         self.cat = catalog
         self.udp = udp_sock                # 只发遥测（不 bind 9900）
@@ -210,9 +294,12 @@ class NetBridge:
         self.port = port
         self.local_ip = local_ip           # 客户端应连接的地址（不是广播地址）
         self.announce_on = announce
+        self.teach_port = teach_port       # 教学模式 TCP 端口（None = 关闭）
+        self.tlm_host = tlm_host           # 对端为回环时替换成的地址（空=不替换）
 
         self.listen = None                 # TCP 监听 socket
-        self.conns = {}                    # fileno -> Conn
+        self.teach_listen = None           # 教学通道监听 socket
+        self.conns = {}                    # fileno -> Conn（两种连接混放）
 
         self.pubs = {}                     # (model, tname) -> publisher
         self.ch_last = {}                  # (model, tname) -> (last_cmd_mono, ttl_s, value)
@@ -248,11 +335,30 @@ class NetBridge:
         self.listen = s
         return True
 
+    def open_teach_tcp(self, host):
+        """教学模式监听（独立端口，与 JSON 通道互不影响）。"""
+        if not self.teach_port:
+            return True
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((host, self.teach_port))
+            s.listen(8)
+        except OSError as exc:
+            log(f'教学通道 TCP 绑定 {host}:{self.teach_port} 失败: {exc}')
+            s.close()
+            return False
+        s.setblocking(False)
+        self.teach_listen = s
+        return True
+
     def poll_network(self):
         """非阻塞：接受新连接、读已有连接、排空发送队列。"""
         rlist = []
         if self.listen is not None:
             rlist.append(self.listen)
+        if self.teach_listen is not None:
+            rlist.append(self.teach_listen)
         for c in self.conns.values():
             rlist.append(c.sock)
         if not rlist:
@@ -264,6 +370,8 @@ class NetBridge:
         for s in ready:
             if s is self.listen:
                 self._accept()
+            elif s is self.teach_listen:
+                self._accept_teach()
             else:
                 self._read_conn(s)
         self._flush_conns()
@@ -277,6 +385,17 @@ class NetBridge:
             s.setblocking(False)
             self.conns[s.fileno()] = Conn(s, addr)
             log(f'TCP 连接 {addr[0]}:{addr[1]}（当前 {len(self.conns)} 个）')
+            self.emit_status()
+
+    def _accept_teach(self):
+        while True:
+            try:
+                s, addr = self.teach_listen.accept()
+            except (BlockingIOError, OSError):
+                return
+            s.setblocking(False)
+            self.conns[s.fileno()] = Conn(s, addr, teach=True)
+            log(f'教学模式连接 {addr[0]}:{addr[1]}（定长二进制，{self.teach_port}）')
             self.emit_status()
 
     def _read_conn(self, s):
@@ -295,6 +414,9 @@ class NetBridge:
             self._close_conn(c)
             return
         c.buf += data
+        if c.teach:
+            self._consume_teach(c)
+            return
         while True:
             if len(c.buf) < 4:
                 return
@@ -367,6 +489,159 @@ class NetBridge:
                     break
                 c.tx.popleft()
 
+    # ---------------- 教学模式（定长二进制，无 JSON） ----------------
+    def _teach_reply(self, c, cmd, code, applied=0.0, count=0, seq=0, extra=b''):
+        """32 B 定长响应；QUERY 时 extra 是 N×64 B 模型表。"""
+        if c.closed:
+            return
+        c.tx.append(struct.pack('<Iiidiii', TEACH_MAGIC, cmd, code,
+                                float(applied), int(count), int(seq), 0) + extra)
+
+    def _teach_model_names(self):
+        """序号与 QUERY 返回顺序严格一致（sorted）。"""
+        return sorted(self.cat.models)
+
+    def _teach_thruster_names(self, model):
+        """取该模型的（左, 右）推进器名；按名字里的 left/right 匹配，匹配不到就按顺序。"""
+        names = [t['name'] for t in self.cat.models.get(model, {}).get('thrusters', [])]
+        left = next((t for t in names if 'left' in t.lower()), '')
+        right = next((t for t in names if 'right' in t.lower()), '')
+        if not left and names:
+            left = names[0]
+        if not right:
+            right = next((t for t in names if t != left), '')
+        return left, right
+
+    def _consume_teach(self, c):
+        """教学连接按 32 B 定长切帧（没有长度前缀，也不可能有 JSON）。"""
+        while len(c.buf) >= TEACH_FRAME:
+            blob = c.buf[:TEACH_FRAME]
+            c.buf = c.buf[TEACH_FRAME:]
+            try:
+                self._handle_teach(c, blob)
+            except Exception as exc:                # noqa: BLE001
+                c.teach_bad += 1
+                log(f'教学命令异常（{c.addr}），丢弃一帧: {type(exc).__name__}: {exc}')
+                if c.teach_bad >= 5:
+                    self._close_conn(c)
+                    return
+
+    def _handle_teach(self, c, blob):
+        magic, cmd, arg, value, udp_port, seq, _rsv = struct.unpack('<Iiidiii', blob)
+
+        if magic != TEACH_MAGIC:
+            c.teach_bad += 1
+            self._teach_reply(c, cmd, TERR_BAD_MAGIC, seq=seq)
+            if c.teach_bad >= 5:
+                self._close_conn(c)
+            return
+        c.teach_bad = 0
+
+        if cmd == TCMD_QUERY:
+            names = self._teach_model_names()
+            extra = b''
+            for name in names:
+                left, right = self._teach_thruster_names(name)
+                extra += (_pad_ascii(name, 32)
+                          + _pad_ascii(left, 16) + _pad_ascii(right, 16))
+            self._teach_reply(c, cmd, TERR_OK, count=len(names), seq=seq, extra=extra)
+            return
+
+        if cmd == TCMD_SUBSCRIBE:
+            names = self._teach_model_names()
+            if arg < 0 or arg >= len(names):
+                self._teach_reply(c, cmd, TERR_BAD_MODEL, seq=seq)
+                return
+            model = names[arg]
+            port = udp_port if 1 <= udp_port <= 65535 else TEACH_DEFAULT_UDP
+            c.udp_port = port
+            c.subs.add(model)
+            c.origin = None                     # 换模型就重新取原点
+            log(f'教学订阅 {model} ← {c.addr}（UDP {c.addr[0]}:{port}）')
+            self._teach_reply(c, cmd, TERR_OK, count=arg, seq=seq)
+            return
+
+        if cmd == TCMD_THRUST:
+            if len(c.subs) != 1:
+                self._teach_reply(c, cmd, TERR_NOT_SUB, seq=seq)
+                return
+            model = next(iter(c.subs))
+            left, right = self._teach_thruster_names(model)
+            tname = left if arg == 0 else (right if arg == 1 else '')
+            if not tname:
+                self._teach_reply(c, cmd, TERR_BAD_THRUSTER, seq=seq)
+                return
+            if value != value:                  # NaN
+                self._teach_reply(c, cmd, TERR_BAD_VALUE, seq=seq)
+                return
+            thr = self.cat.thruster(model, tname) or {
+                'name': tname, 'max_force_n': DEFAULT_MAX_FORCE}
+            resolved = self._resolve_actuator(thr, {'newton': float(value)})
+            if resolved is None:
+                self._teach_reply(c, cmd, TERR_BAD_VALUE, seq=seq)
+                return
+            newton = resolved[0]
+            pub = self.pub(model, tname)
+            if pub is None:
+                self._teach_reply(c, cmd, TERR_BAD_THRUSTER, seq=seq)
+                return
+            self.publish(pub, newton)
+            self.ch_last[(model, tname)] = (time.monotonic(), 0.0, newton)
+            self.rx_thrust += 1
+            self._teach_reply(c, cmd, TERR_OK, applied=newton, seq=seq)
+            return
+
+        if cmd == TCMD_RELEASE:
+            for m in list(c.subs):
+                self.release(m)
+            c.subs.clear()
+            c.origin = None
+            self._teach_reply(c, cmd, TERR_OK, seq=seq)
+            return
+
+        self._teach_reply(c, cmd, TERR_BAD_CMD, seq=seq)
+
+    def enqueue_teach(self, kind, model, msg):
+        """给教学模式订阅者发 64 B 定长遥测（UDP 单播，与 JSON 通道并行）。"""
+        targets = [c for c in self.conns.values() if c.teach and model in c.subs]
+        if not targets:
+            return
+        for c in targets:
+            try:
+                blob = self._teach_tlm(c, kind, msg)
+            except Exception as exc:                # noqa: BLE001
+                log(f'教学遥测构造失败（{kind}）: {type(exc).__name__}: {exc}')
+                continue
+            if blob is None:
+                continue
+            try:
+                self.udp.sendto(
+                    blob, self.tlm_target(c, c.udp_port or TEACH_DEFAULT_UDP))
+                self.sent += 1
+            except OSError as exc:
+                log(f'教学遥测发送失败（{c.addr}）: {exc}')
+
+    def _teach_tlm(self, c, kind, msg):
+        """帧格式：magic(4) kind(4) + 7×double(56) = 64 B，小端。"""
+        stamp = getattr(getattr(msg, 'header', None), 'stamp', None)
+        t = (stamp.sec + stamp.nanosec * 1e-9) if stamp is not None else 0.0
+        if kind == 'imu':
+            q = msg.orientation
+            roll, pitch, yaw = quat_to_euler_deg(q.x, q.y, q.z, q.w)
+            return struct.pack('<II7d', TEACH_MAGIC, 1, t, roll, pitch, yaw,
+                               msg.angular_velocity.z,
+                               msg.linear_acceleration.x, msg.linear_acceleration.y)
+        if kind == 'navsat':
+            if c.origin is None:
+                c.origin = (msg.latitude, msg.longitude)
+            lat0, lon0 = c.origin
+            north = (msg.latitude - lat0) * _M_PER_DEG_LAT
+            east = (msg.longitude - lon0) * _M_PER_DEG_LAT * math.cos(math.radians(lat0))
+            return struct.pack('<II7d', TEACH_MAGIC, 2, t,
+                               msg.latitude, msg.longitude, msg.altitude,
+                               east, north, 0.0)
+        return None
+
     # ---------------- 消息 ----------------
     def _next_seq(self):
         self.seq += 1
@@ -435,7 +710,8 @@ class NetBridge:
         log(f'订阅 {model} ← {c.addr}（UDP {c.addr[0]}:{c.udp_port}，'
             f'当前模型 {sorted(c.subs)}）')
         self._ack(c, req, True, subscribed=sorted(c.subs),
-                  udp={'host': c.addr[0], 'port': c.udp_port})
+                  udp={'host': self.tlm_target(c, c.udp_port)[0],
+                       'port': c.udp_port})
 
     def _handle_thrust(self, c, msg, req):
         model = str(msg.get('model') or '')
@@ -540,13 +816,29 @@ class NetBridge:
             f'broadcast={self.bcast_addr[0]} local={self.local_ip or "-"}')
 
     # ---------------- 出向遥测（UDP 单播） ----------------
+    def tlm_target(self, c, port):
+        """遥测的 UDP 目的地址。
+
+        WSL NAT 下 Windows 客户端经 127.0.0.1 连进来，TCP 对端是回环；
+        此时改发宿主地址（默认网关），否则包会回到 WSL 自身。
+        """
+        host = c.addr[0]
+        if self.tlm_host and (host.startswith('127.') or host in ('::1', 'localhost')):
+            host = self.tlm_host
+        return (host, port)
+
     def _subscribers(self):
-        """所有订阅了模型且给了 UDP 端口的连接目标。"""
+        """所有订阅了模型且给了 UDP 端口的连接目标。
+
+        ⚠ 必须排除教学连接：它也有 subs 和 udp_port，若混进来，JSON 报文会灌到
+        学生端口 9902 上与定长帧混在一起（实测症状：64 B 帧里夹着几百字节的 JSON）。
+        """
         targets = []
         for c in self.conns.values():
-            addr = c.udp_addr()
-            if addr and c.subs:
-                targets.append((addr, c.subs))
+            if c.teach:
+                continue
+            if c.udp_port and c.subs:
+                targets.append((self.tlm_target(c, c.udp_port), c.subs))
         return targets
 
     def enqueue(self, frame):
@@ -753,6 +1045,7 @@ class NetBridge:
                                        'y': msg.magnetic_field.y,
                                        'z': msg.magnetic_field.z}}
         self.enqueue(frame)
+        self.enqueue_teach(kind, model, msg)
 
     # ---------------- 生命周期 ----------------
     def shutdown(self):
@@ -771,6 +1064,11 @@ class NetBridge:
         if self.listen is not None:
             try:
                 self.listen.close()
+            except OSError:
+                pass
+        if self.teach_listen is not None:
+            try:
+                self.teach_listen.close()
             except OSError:
                 pass
         log(f'统计：出向 {self.sent} 帧 / 丢弃 {self.dropped} / 推力 {self.rx_thrust}'
@@ -837,14 +1135,30 @@ def main(argv=None):
     rclpy.init(args=[])
     node = rclpy.create_node('keship_net_bridge')
     catalog = Catalog(node)
+    if args.tlm_host == 'auto':
+        tlm_host = resolve_host_ip()
+    elif args.tlm_host in ('', 'direct'):
+        tlm_host = ''
+    else:
+        tlm_host = args.tlm_host
     bridge = NetBridge(node, catalog, udp, bcast_sock, bcast_addr,
                        port=args.port, announce=not args.no_announce,
-                       local_ip=local_ip)
+                       local_ip=local_ip,
+                       teach_port=(args.teaching_port or None),
+                       tlm_host=tlm_host)
 
     if not bridge.open_tcp(args.host):
         return 1
 
     log(f'监听 tcp://{args.host}:{args.port}（控制/查询）+ udp 遥测单播')
+    tlm_desc = ('回环对端替换为 ' + tlm_host) if tlm_host else '按 TCP 对端地址（不替换）'
+    log(f'遥测目标：{tlm_desc}（--tlm-host={args.tlm_host}）')
+    if bridge.teach_port:
+        if bridge.open_teach_tcp(args.host):
+            log(f'教学模式 tcp://{args.host}:{bridge.teach_port}（定长二进制，'
+                f'遥测 udp {TEACH_DEFAULT_UDP}）')
+        else:
+            log(f'教学模式未启用（{bridge.teach_port} 绑定失败），JSON 通道照常')
     if bridge.announce_on:
         log(f'announce 广播 → {bcast_addr}:{args.port}（每 {ANNOUNCE_SEC:.0f}s，仅摘要）')
     else:
