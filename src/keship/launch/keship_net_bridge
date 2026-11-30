@@ -160,8 +160,6 @@ def parse_args(argv):
                     help='announce 广播地址（默认 auto 按网卡推算；也可填 192.168.1.255）')
     ap.add_argument('--no-announce', action='store_true',
                     help='关闭 announce 周期广播（广播在 WiFi 上有成本时使用）')
-    ap.add_argument('--max-hz', type=float, default=0.0,
-                    help='出向帧限速（0 = 不限速，按传感器原始频率）')
     ap.add_argument('--teaching-port', type=int, default=TEACH_DEFAULT_PORT,
                     help=f'教学模式 TCP 端口（定长二进制，供学生用 BitConverter 收发；'
                          f'0 = 关闭，默认 {TEACH_DEFAULT_PORT}）')
