@@ -56,6 +56,8 @@ TEACH_TLM = 64                  # UDP 遥测帧定长
 TEACH_DEFAULT_UDP = 9902        # 学生收遥测的缺省端口（可在 SUBSCRIBE 里改）
 TEACH_DEFAULT_PORT = 9901       # 教学通道 TCP 端口
 
+# ⚠ THRUST(cmd=3) 一帧三件套：8=模型序号, 12=左推力(float64), 20=右推力(float64), 28=seq。
+#   响应同布局回双 applied。QUERY/SUBSCRIBE/RELEASE 仍用 <Iiidiii（count 在 20）。
 TCMD_QUERY, TCMD_SUBSCRIBE, TCMD_THRUST, TCMD_RELEASE = 1, 2, 3, 4
 TERR_OK = 0
 TERR_NOT_SUB = 1                # 未订阅就发推力
@@ -495,6 +497,13 @@ class NetBridge:
         c.tx.append(struct.pack('<Iiidiii', TEACH_MAGIC, cmd, code,
                                 float(applied), int(count), int(seq), 0) + extra)
 
+    def _teach_thrust_reply(self, c, code, left_applied, right_applied, seq=0):
+        """THRUST 专用 32 B 响应：偏移 12/20 分别回左/右实际生效推力。"""
+        if c.closed:
+            return
+        c.tx.append(struct.pack('<Iiiddi', TEACH_MAGIC, TCMD_THRUST, code,
+                                float(left_applied), float(right_applied), int(seq)))
+
     def _teach_model_names(self):
         """序号与 QUERY 返回顺序严格一致（sorted）。"""
         return sorted(self.cat.models)
@@ -560,33 +569,43 @@ class NetBridge:
             return
 
         if cmd == TCMD_THRUST:
-            if len(c.subs) != 1:
-                self._teach_reply(c, cmd, TERR_NOT_SUB, seq=seq)
+            # 一帧三件套：arg 槽位现在是模型序号，value 槽位是左推力，
+            # 原 udp_port/seq 槽位（20..27）合并为右推力 float64，原 reserved 槽位是 seq。
+            _magic, cmd, model, lv, rv, seq = struct.unpack('<Iiiddi', blob)
+            names = self._teach_model_names()
+            if model < 0 or model >= len(names):
+                self._teach_reply(c, cmd, TERR_BAD_MODEL, seq=seq)
                 return
-            model = next(iter(c.subs))
-            left, right = self._teach_thruster_names(model)
-            tname = left if arg == 0 else (right if arg == 1 else '')
-            if not tname:
-                self._teach_reply(c, cmd, TERR_BAD_THRUSTER, seq=seq)
-                return
-            if value != value:                  # NaN
-                self._teach_reply(c, cmd, TERR_BAD_VALUE, seq=seq)
-                return
-            thr = self.cat.thruster(model, tname) or {
-                'name': tname, 'max_force_n': DEFAULT_MAX_FORCE}
-            resolved = self._resolve_actuator(thr, {'newton': float(value)})
-            if resolved is None:
-                self._teach_reply(c, cmd, TERR_BAD_VALUE, seq=seq)
-                return
-            newton = resolved[0]
-            pub = self.pub(model, tname)
-            if pub is None:
-                self._teach_reply(c, cmd, TERR_BAD_THRUSTER, seq=seq)
-                return
-            self.publish(pub, newton)
-            self.ch_last[(model, tname)] = (time.monotonic(), 0.0, newton)
+            name = names[model]
+            # 一帧切换：换船先归零旧船，再只订阅新船（断线归零仍靠 c.subs 覆盖当前船）。
+            for old in list(c.subs):
+                if old != name:
+                    self.release(old)
+            c.subs.clear()
+            c.subs.add(name)
+            c.origin = None                     # 换船重新取 GNSS 原点
+            left, right = self._teach_thruster_names(name)
+            applied = []
+            for tname, val in ((left, lv), (right, rv)):
+                if val != val:                  # NaN
+                    self._teach_reply(c, cmd, TERR_BAD_VALUE, seq=seq)
+                    return
+                thr = self.cat.thruster(name, tname) or {
+                    'name': tname, 'max_force_n': DEFAULT_MAX_FORCE}
+                resolved = self._resolve_actuator(thr, {'newton': float(val)})
+                if resolved is None:
+                    self._teach_reply(c, cmd, TERR_BAD_VALUE, seq=seq)
+                    return
+                newton = resolved[0]
+                pub = self.pub(name, tname)
+                if pub is None:
+                    self._teach_reply(c, cmd, TERR_BAD_THRUSTER, seq=seq)
+                    return
+                self.publish(pub, newton)
+                self.ch_last[(name, tname)] = (time.monotonic(), 0.0, newton)
+                applied.append(newton)
             self.rx_thrust += 1
-            self._teach_reply(c, cmd, TERR_OK, applied=newton, seq=seq)
+            self._teach_thrust_reply(c, TERR_OK, applied[0], applied[1], seq=seq)
             return
 
         if cmd == TCMD_RELEASE:
