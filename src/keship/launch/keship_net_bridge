@@ -43,47 +43,39 @@ SENSOR_RATE = {'imu': 100, 'navsat': 10, 'magnetometer': 10}   # 仅用于 capab
 # 为「只学过 TcpClient / NetworkStream / BitConverter」的学生准备：不用 JSON、
 # 不用长度前缀，收发的都是定长字节数组，用 BitConverter 读即可。
 #
-#   TCP 9901  命令 32 B / 响应 32 B（QUERY 响应后跟 N×64 B 模型表）
-#   UDP 9902  遥测 64 B（IMU / GNSS 各一帧）
+#   TCP 9901  命令 32 B / 响应 16 B（QUERY 成功响应后跟分层表）
+#   UDP 9902  遥测 96 B（magic+kind+船名+7double；**原样转发**传感器量）
 #
 # 字节序：**小端**（与学生端 BitConverter 的本机字节序一致）。
 # 现有 JSON 通道（TCP/UDP 9900）**完全不受影响**，两者互不干扰。
+#
+# ⚠ 职责边界（2026-12-03 张老师定）：网关只做通信，**不做数据处理**。
+#   四元数→欧拉角、经纬度→东/北米等换算由客户端完成（与 D8 一致）。
 # ============================================================================
 TEACH_MAGIC = 0x4B534831        # 'KSH1'，防止误连/乱发数据
-TEACH_FRAME = 32                # 命令帧与响应帧的定长
-TEACH_MODEL_REC = 64            # QUERY 响应里每个模型的定长记录
-TEACH_TLM = 64                  # UDP 遥测帧定长
+TEACH_CMD = 32                  # 命令帧定长
+TEACH_REPLY = 16                # 响应帧定长
+TEACH_TLM = 96                  # UDP 遥测帧定长：magic(4)+kind(4)+船名(32)+7double(56)
+TEACH_MODEL_FIELD = 32          # 船名 ASCII 字段宽度
+TEACH_THR_FIELD = 16            # 推进器名 ASCII 字段宽度
+TEACH_SEN_FIELD = 16            # 传感器名 ASCII 字段宽度
+TEACH_THR_REC = 24              # 推进器条目：名字16 + 最大推力8
+TEACH_SEN_REC = 20              # 传感器条目：名字16 + 类型码4
+TK_IMU, TK_GNSS = 1, 2          # 传感器类型码（3=磁力计 4=风速 5=相机 6=超声波 ...）
+TK_OF = {'imu': TK_IMU, 'navsat': TK_GNSS, 'magnetometer': 3,
+         'wind': 4, 'camera': 5, 'sonar': 6, 'ultrasonic': 6}
 TEACH_DEFAULT_UDP = 9902        # 学生收遥测的缺省端口（可在 SUBSCRIBE 里改）
 TEACH_DEFAULT_PORT = 9901       # 教学通道 TCP 端口
 
-# ⚠ THRUST(cmd=3) 一帧三件套：8=模型序号, 12=左推力(float64), 20=右推力(float64), 28=seq。
-#   响应同布局回双 applied。QUERY/SUBSCRIBE/RELEASE 仍用 <Iiidiii（count 在 20）。
+# ⚠ THRUST(cmd=3)：8=船序号, 12=推进器序号, 16=推力(float64), 24=seq, 28=保留。
+#   一帧只控一个推进器；推进器按模型配置枚举，**不假定左右**。
 TCMD_QUERY, TCMD_SUBSCRIBE, TCMD_THRUST, TCMD_RELEASE = 1, 2, 3, 4
 TERR_OK = 0
-TERR_NOT_SUB = 1                # 未订阅就发推力
-TERR_BAD_MODEL = 2              # 模型序号越界
-TERR_BAD_THRUSTER = 3           # 推进器序号越界（该模型没有这个推进器）
-TERR_BAD_MAGIC = 4              # 首 4 字节不是 KSH1
-TERR_BAD_CMD = 5                # 命令码未知
-TERR_BAD_VALUE = 6              # 数值非法（NaN 等）
-
-_M_PER_DEG_LAT = 111320.0       # 纬度 1 度 ≈ 米（短程平面近似）
-
-
-def quat_to_euler_deg(x, y, z, w):
-    """四元数 → (roll, pitch, yaw)，单位度，ZYX 顺序。给学生端省掉这段数学。"""
-    n = math.sqrt(x * x + y * y + z * z + w * w)
-    if n > 1e-9:
-        x, y, z, w = x / n, y / n, z / n, w / n
-    sinr = 2.0 * (w * x + y * z)
-    cosr = 1.0 - 2.0 * (x * x + y * y)
-    roll = math.atan2(sinr, cosr)
-    sinp = 2.0 * (w * y - z * x)
-    pitch = math.copysign(math.pi / 2, sinp) if abs(sinp) >= 1.0 else math.asin(sinp)
-    siny = 2.0 * (w * z + x * y)
-    cosy = 1.0 - 2.0 * (y * y + z * z)
-    yaw = math.atan2(siny, cosy)
-    return math.degrees(roll), math.degrees(pitch), math.degrees(yaw)
+TERR_BAD_MODEL = 1              # 船序号越界
+TERR_BAD_THRUSTER = 2           # 推进器序号越界
+TERR_BAD_MAGIC = 3              # 首 4 字节不是 KSH1
+TERR_BAD_CMD = 4                # 命令码未知
+TERR_BAD_VALUE = 5              # 数值非法（NaN 等）
 
 
 def _pad_ascii(text, width):
@@ -222,7 +214,7 @@ class Catalog:
             if len(parts) != 3:
                 continue
             model, kind, sname = parts
-            if kind not in SENSOR_RATE:
+            if kind not in TK_OF:
                 continue
             if not any('sensor_msgs' in t for t in types):
                 continue
@@ -235,8 +227,8 @@ class Catalog:
         for name, ent in sorted(self.models.items()):
             out.append({
                 'name': name,
-                'sensors': [{'kind': k, 'name': n, 'rate_hz': SENSOR_RATE.get(k)}
-                            for k, n in ent['sensors']],
+                'sensors': [{'kind': k, 'name': n, 'rate_hz': SENSOR_RATE[k]}
+                            for k, n in ent['sensors'] if k in SENSOR_RATE],
                 'thrusters': [{'name': t['name'],
                                'max_force_n': t['max_force_n'],
                                'pwm_min_us': PWM_MIN, 'pwm_mid_us': PWM_MID,
@@ -275,7 +267,7 @@ class Conn:
         self.tx = deque()                 # 待发送
         self.closed = False
         self.teach = teach                # 教学模式连接
-        self.origin = None                # 教学 GNSS 的局部原点 (lat, lon)，首帧设定
+        self.ctrl = set()                 # 本连接控过的船（RELEASE/断线只归零这些）
         self.teach_bad = 0                # 连续坏帧计数（超过就断开，避免错位跑飞）
 
     def udp_addr(self):
@@ -450,13 +442,13 @@ class NetBridge:
             c.sock.close()
         except OSError:
             pass
-        if c.subs:
-            log(f'TCP 断开 {c.addr}，订阅失效 {sorted(c.subs)}')
+        if c.ctrl:
+            log(f'TCP 断开 {c.addr}，控制失效 {sorted(c.ctrl)}')
             # 安全：客户端崩溃/被杀时不会发 release，若它下发的推力（尤其 ttl_ms=0）留着，
-            # 船会一直推。断开即归零该连接订阅过的模型 —— 宁可误停，不可失控。
-            for m in list(c.subs):
+            # 船会一直推。断开只归零本连接**控过**的船，不碰它只订阅的船。
+            for m in list(c.ctrl):
                 self.release(m)
-            c.subs.clear()
+            c.ctrl.clear()
         self.emit_status()
 
     def send_tcp(self, c, frame):
@@ -490,40 +482,33 @@ class NetBridge:
                 c.tx.popleft()
 
     # ---------------- 教学模式（定长二进制，无 JSON） ----------------
-    def _teach_reply(self, c, cmd, code, applied=0.0, count=0, seq=0, extra=b''):
-        """32 B 定长响应；QUERY 时 extra 是 N×64 B 模型表。"""
+    def _teach_reply(self, c, code, a=0, b=0, seq=0, extra=b''):
+        """16 B 定长响应：0=code, 4=a, 8=b, 12=seq；QUERY 时 extra 是分层表。"""
         if c.closed:
             return
-        c.tx.append(struct.pack('<Iiidiii', TEACH_MAGIC, cmd, code,
-                                float(applied), int(count), int(seq), 0) + extra)
+        c.tx.append(struct.pack('<Iiii', code, int(a), int(b), int(seq)) + extra)
 
-    def _teach_thrust_reply(self, c, code, left_applied, right_applied, seq=0):
-        """THRUST 专用 32 B 响应：偏移 12/20 分别回左/右实际生效推力。"""
+    def _teach_thrust_reply(self, c, code, applied=0.0, seq=0):
+        """THRUST 专用 16 B 响应：0=code, 4=实际生效推力(double), 12=seq。"""
         if c.closed:
             return
-        c.tx.append(struct.pack('<Iiiddi', TEACH_MAGIC, TCMD_THRUST, code,
-                                float(left_applied), float(right_applied), int(seq)))
+        c.tx.append(struct.pack('<Idi', code, float(applied), int(seq)))
 
-    def _teach_model_names(self):
-        """序号与 QUERY 返回顺序严格一致（sorted）。"""
-        return sorted(self.cat.models)
-
-    def _teach_thruster_names(self, model):
-        """取该模型的（左, 右）推进器名；按名字里的 left/right 匹配，匹配不到就按顺序。"""
-        names = [t['name'] for t in self.cat.models.get(model, {}).get('thrusters', [])]
-        left = next((t for t in names if 'left' in t.lower()), '')
-        right = next((t for t in names if 'right' in t.lower()), '')
-        if not left and names:
-            left = names[0]
-        if not right:
-            right = next((t for t in names if t != left), '')
-        return left, right
+    def _teach_models(self):
+        """按名字排序返回 [(船名, 推进器列表, 传感器列表), ...]；列表下标即序号。"""
+        out = []
+        for name in sorted(self.cat.models):
+            ent = self.cat.models[name]
+            out.append((name,
+                        list(ent.get('thrusters') or []),
+                        list(ent.get('sensors') or [])))
+        return out
 
     def _consume_teach(self, c):
         """教学连接按 32 B 定长切帧（没有长度前缀，也不可能有 JSON）。"""
-        while len(c.buf) >= TEACH_FRAME:
-            blob = c.buf[:TEACH_FRAME]
-            c.buf = c.buf[TEACH_FRAME:]
+        while len(c.buf) >= TEACH_CMD:
+            blob = c.buf[:TEACH_CMD]
+            c.buf = c.buf[TEACH_CMD:]
             try:
                 self._handle_teach(c, blob)
             except Exception as exc:                # noqa: BLE001
@@ -534,98 +519,90 @@ class NetBridge:
                     return
 
     def _handle_teach(self, c, blob):
-        magic, cmd, arg, value, udp_port, seq, _rsv = struct.unpack('<Iiidiii', blob)
+        magic, cmd, a, b, force, seq, _rsv = struct.unpack('<Iiiidii', blob)
 
         if magic != TEACH_MAGIC:
             c.teach_bad += 1
-            self._teach_reply(c, cmd, TERR_BAD_MAGIC, seq=seq)
+            self._teach_reply(c, TERR_BAD_MAGIC, seq=seq)
             if c.teach_bad >= 5:
                 self._close_conn(c)
             return
         c.teach_bad = 0
 
         if cmd == TCMD_QUERY:
-            names = self._teach_model_names()
+            models = self._teach_models()
             extra = b''
-            for name in names:
-                left, right = self._teach_thruster_names(name)
-                extra += (_pad_ascii(name, 32)
-                          + _pad_ascii(left, 16) + _pad_ascii(right, 16))
-            self._teach_reply(c, cmd, TERR_OK, count=len(names), seq=seq, extra=extra)
+            for name, thrusters, sensors in models:
+                extra += _pad_ascii(name, TEACH_MODEL_FIELD)
+                extra += struct.pack('<ii', len(thrusters), len(sensors))
+                for t in thrusters:
+                    extra += (_pad_ascii(t['name'], TEACH_THR_FIELD)
+                              + struct.pack('<d', float(t['max_force_n'])))
+                for kind, sname in sensors:
+                    extra += (_pad_ascii(sname, TEACH_SEN_FIELD)
+                              + struct.pack('<i', TK_OF.get(kind, 0)))
+            self._teach_reply(c, TERR_OK, a=len(models), extra=extra)
             return
 
         if cmd == TCMD_SUBSCRIBE:
-            names = self._teach_model_names()
-            if arg < 0 or arg >= len(names):
-                self._teach_reply(c, cmd, TERR_BAD_MODEL, seq=seq)
+            models = self._teach_models()
+            if a < 0 or a >= len(models):
+                self._teach_reply(c, TERR_BAD_MODEL, seq=seq)
                 return
-            model = names[arg]
-            port = udp_port if 1 <= udp_port <= 65535 else TEACH_DEFAULT_UDP
+            name = models[a][0]
+            port = b if 1 <= b <= 65535 else TEACH_DEFAULT_UDP
             c.udp_port = port
-            c.subs.add(model)
-            c.origin = None                     # 换模型就重新取原点
-            log(f'教学订阅 {model} ← {c.addr}（UDP {c.addr[0]}:{port}）')
-            self._teach_reply(c, cmd, TERR_OK, count=arg, seq=seq)
+            c.subs.add(name)                    # 只登记遥测订阅，不产生控制权
+            log(f'教学订阅 {name} ← {c.addr}（UDP {c.addr[0]}:{port}）')
+            self._teach_reply(c, TERR_OK, a=a, seq=seq)
             return
 
         if cmd == TCMD_THRUST:
-            # 一帧三件套：arg 槽位现在是模型序号，value 槽位是左推力，
-            # 原 udp_port/seq 槽位（20..27）合并为右推力 float64，原 reserved 槽位是 seq。
-            _magic, cmd, model, lv, rv, seq = struct.unpack('<Iiiddi', blob)
-            names = self._teach_model_names()
-            if model < 0 or model >= len(names):
-                self._teach_reply(c, cmd, TERR_BAD_MODEL, seq=seq)
+            models = self._teach_models()
+            if a < 0 or a >= len(models):
+                self._teach_thrust_reply(c, TERR_BAD_MODEL, seq=seq)
                 return
-            name = names[model]
-            # 一帧切换：换船先归零旧船，再只订阅新船（断线归零仍靠 c.subs 覆盖当前船）。
-            for old in list(c.subs):
-                if old != name:
-                    self.release(old)
-            c.subs.clear()
-            c.subs.add(name)
-            c.origin = None                     # 换船重新取 GNSS 原点
-            left, right = self._teach_thruster_names(name)
-            applied = []
-            for tname, val in ((left, lv), (right, rv)):
-                if val != val:                  # NaN
-                    self._teach_reply(c, cmd, TERR_BAD_VALUE, seq=seq)
-                    return
-                thr = self.cat.thruster(name, tname) or {
-                    'name': tname, 'max_force_n': DEFAULT_MAX_FORCE}
-                resolved = self._resolve_actuator(thr, {'newton': float(val)})
-                if resolved is None:
-                    self._teach_reply(c, cmd, TERR_BAD_VALUE, seq=seq)
-                    return
-                newton = resolved[0]
-                pub = self.pub(name, tname)
-                if pub is None:
-                    self._teach_reply(c, cmd, TERR_BAD_THRUSTER, seq=seq)
-                    return
-                self.publish(pub, newton)
-                self.ch_last[(name, tname)] = (time.monotonic(), 0.0, newton)
-                applied.append(newton)
+            name, thrusters, _sensors = models[a]
+            if b < 0 or b >= len(thrusters):
+                self._teach_thrust_reply(c, TERR_BAD_THRUSTER, seq=seq)
+                return
+            if force != force:                  # NaN
+                self._teach_thrust_reply(c, TERR_BAD_VALUE, seq=seq)
+                return
+            thr = thrusters[b]
+            resolved = self._resolve_actuator(thr, {'newton': float(force)})
+            if resolved is None:
+                self._teach_thrust_reply(c, TERR_BAD_VALUE, seq=seq)
+                return
+            newton = resolved[0]
+            pub = self.pub(name, thr['name'])
+            if pub is None:
+                self._teach_thrust_reply(c, TERR_BAD_THRUSTER, seq=seq)
+                return
+            self.publish(pub, newton)
+            self.ch_last[(name, thr['name'])] = (time.monotonic(), 0.0, newton)
+            c.ctrl.add(name)                    # 控制权只记在 ctrl，不碰 subs
             self.rx_thrust += 1
-            self._teach_thrust_reply(c, TERR_OK, applied[0], applied[1], seq=seq)
+            self._teach_thrust_reply(c, TERR_OK, applied=newton, seq=seq)
             return
 
         if cmd == TCMD_RELEASE:
-            for m in list(c.subs):
+            for m in list(c.ctrl):
                 self.release(m)
-            c.subs.clear()
-            c.origin = None
-            self._teach_reply(c, cmd, TERR_OK, seq=seq)
+            c.ctrl.clear()
+            self._teach_reply(c, TERR_OK, seq=seq)
             return
 
-        self._teach_reply(c, cmd, TERR_BAD_CMD, seq=seq)
+        self._teach_reply(c, TERR_BAD_CMD, seq=seq)
 
     def enqueue_teach(self, kind, model, msg):
-        """给教学模式订阅者发 64 B 定长遥测（UDP 单播，与 JSON 通道并行）。"""
+        """给教学模式订阅者发 96 B 定长遥测（UDP 单播，与 JSON 通道并行）。"""
         targets = [c for c in self.conns.values() if c.teach and model in c.subs]
         if not targets:
             return
         for c in targets:
             try:
-                blob = self._teach_tlm(c, kind, msg)
+                blob = self._teach_tlm(c, kind, model, msg)
             except Exception as exc:                # noqa: BLE001
                 log(f'教学遥测构造失败（{kind}）: {type(exc).__name__}: {exc}')
                 continue
@@ -638,25 +615,27 @@ class NetBridge:
             except OSError as exc:
                 log(f'教学遥测发送失败（{c.addr}）: {exc}')
 
-    def _teach_tlm(self, c, kind, msg):
-        """帧格式：magic(4) kind(4) + 7×double(56) = 64 B，小端。"""
+    def _teach_tlm(self, c, kind, model, msg):
+        """96 B 帧：magic(4) kind码(4) 船名(32) + 7×double(56)，**原样转发**传感器量。
+
+        v5 起网关不做四元数→欧拉角、经纬度→东/北米等换算：客户端拿到的就是
+        传感器原始字段（与 D8「外部程序用 IMU/GNSS 自解算」一致）。
+        """
         stamp = getattr(getattr(msg, 'header', None), 'stamp', None)
         t = (stamp.sec + stamp.nanosec * 1e-9) if stamp is not None else 0.0
+        name_field = _pad_ascii(model, TEACH_MODEL_FIELD)
         if kind == 'imu':
             q = msg.orientation
-            roll, pitch, yaw = quat_to_euler_deg(q.x, q.y, q.z, q.w)
-            return struct.pack('<II7d', TEACH_MAGIC, 1, t, roll, pitch, yaw,
+            return struct.pack('<II32s7d', TEACH_MAGIC, TK_IMU, name_field,
+                               t, q.x, q.y, q.z, q.w,
                                msg.angular_velocity.z,
-                               msg.linear_acceleration.x, msg.linear_acceleration.y)
+                               msg.linear_acceleration.x)
         if kind == 'navsat':
-            if c.origin is None:
-                c.origin = (msg.latitude, msg.longitude)
-            lat0, lon0 = c.origin
-            north = (msg.latitude - lat0) * _M_PER_DEG_LAT
-            east = (msg.longitude - lon0) * _M_PER_DEG_LAT * math.cos(math.radians(lat0))
-            return struct.pack('<II7d', TEACH_MAGIC, 2, t,
-                               msg.latitude, msg.longitude, msg.altitude,
-                               east, north, 0.0)
+            status = getattr(msg, 'status', None)
+            return struct.pack('<II32s7d', TEACH_MAGIC, TK_GNSS, name_field,
+                               t, msg.latitude, msg.longitude, msg.altitude,
+                               float(getattr(status, 'status', 0)),
+                               float(getattr(status, 'service', 0)), 0.0)
         return None
 
     # ---------------- 消息 ----------------
@@ -1106,7 +1085,7 @@ def on_model_ready(bridge, msg):
         sensors = [{'kind': str(s.get('type', '')).lower(), 'name': s.get('name', '')}
                    for s in data.get('sensors') or []
                    if s.get('type') and s.get('name')]
-        sensors = [s for s in sensors if s['kind'] in SENSOR_RATE]
+        # 教学 QUERY 要列出船上的全部传感器（含相机等）；JSON capabilities 另行过滤。
         changed = bridge.cat.merge(name, sensors=sensors,
                                    thrusters=data.get('thrusters') or [])
         bridge.node.get_logger().info(f'model_ready spawn: {name}')
