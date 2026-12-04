@@ -601,17 +601,16 @@ class NetBridge:
             seg = bytearray(b['wire'])
             # 段头 40 B：name[32] + P + S + controlled + 2 B 保留。
             # 段长由 40 + 24P + 24S 决定（协议 §4.2），不再单独给 seglen。
+            # 段头 40 B：name[32] + P + S + controlled + rsv(0)。
+            # 段长不由字段给出，客户端按 40 + 24P + 18S 自己算（协议 §4.2）。
             seg += struct.pack('<HHHH', P, S, self._ksh2_ctrl_flag(c, b['name']), 0)
             for t in b['thrusters']:
                 seg += ksh2_name(t['name'], NAME_THR)
                 seg += struct.pack('<d', float(t['max_force_n']))
-            seen = {}
+            # 传感器条目 18 B：名字 16 + kind 2（协议 §4.2）
             for kind, sname in b['sensors']:
-                idx = seen.get(kind, 0)
-                seen[kind] = idx + 1
                 seg += ksh2_name(sname, NAME_SEN)
-                seg += struct.pack('<HHHH', TK_OF.get(kind, 0), idx,
-                                   int(SENSOR_RATE.get(kind, 0)), 0)
+                seg += struct.pack('<H', TK_OF.get(kind, 0))
             if used + len(seg) > KSH2_MAX_BODY:
                 log('KSH2 船表超过 65536 B，截断')
                 break
@@ -829,12 +828,6 @@ class NetBridge:
         wsen = ksh2_name(sname, NAME_SEN)
         if wsen is None:
             return None
-        idx = 0
-        for k, n in boat['sensors']:
-            if k == kind:
-                if n == sname:
-                    break
-                idx += 1
         stamp = getattr(getattr(msg, 'header', None), 'stamp', None)
         t = (stamp.sec + stamp.nanosec * 1e-9) if stamp is not None else 0.0
         if kind == 'imu':
@@ -849,7 +842,8 @@ class NetBridge:
             f = msg.magnetic_field
             vals = [t, f.x, f.y, f.z]
         body = boat['wire'] + wsen
-        body += struct.pack('<HHHH', TK_OF.get(kind, 0), idx, nval, 0)
+        # kind / nval / nbyte / 对齐填充（让 double 从偏移 72 开始）
+        body += struct.pack('<HHHH', TK_OF.get(kind, 0), nval, 0, 0)
         body += b''.join(struct.pack('<d', float(v)) for v in vals)
         return body
 
