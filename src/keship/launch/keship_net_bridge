@@ -599,8 +599,9 @@ class NetBridge:
         for b in boats:
             P, S = len(b['thrusters']), len(b['sensors'])
             seg = bytearray(b['wire'])
-            seg += struct.pack('<HHHH', P, S, self._ksh2_ctrl_flag(c, b['name']),
-                               40 + 24 * P + 24 * S)
+            # 段头 40 B：name[32] + P + S + controlled + 2 B 保留。
+            # 段长由 40 + 24P + 24S 决定（协议 §4.2），不再单独给 seglen。
+            seg += struct.pack('<HHHH', P, S, self._ksh2_ctrl_flag(c, b['name']), 0)
             for t in b['thrusters']:
                 seg += ksh2_name(t['name'], NAME_THR)
                 seg += struct.pack('<d', float(t['max_force_n']))
