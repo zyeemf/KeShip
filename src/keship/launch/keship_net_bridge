@@ -746,19 +746,31 @@ class NetBridge:
         else:
             self._ksh2_reply(c, seq, K_BAD_TYPE)
 
+    def _ksh2_fail_and_close(self, c, seq, code):
+        """magic / 版本错：先把错误码同步发出去，再断开（协议 §5.5）。
+
+        不能走 c.tx 队列 —— _close_conn 会立刻关 socket，排队中的回复永远发不出去，
+        客户端只会看到“连接被关”，看不到 code。
+        """
+        blob = ksh2_frame(T_REPLY, seq, struct.pack('<id', int(code), 0.0))
+        try:
+            c.sock.setblocking(True)
+            c.sock.settimeout(0.5)
+            c.sock.sendall(blob)
+        except OSError:
+            pass
+        self._close_conn(c)
     def _consume_ksh2(self, c):
         """KSH2 按 16 B 头 + len 切帧；magic/ver 错立即回错并断开。"""
         while len(c.buf) >= KSH2_HDR:
             magic, ver, ftype, flags, seq, blen = struct.unpack('<IBBHII', c.buf[:KSH2_HDR])
             if magic != KSH2_MAGIC:
-                log(f'KSH2 magic 错（{c.addr}），断开')
-                self._ksh2_reply(c, seq, K_BAD_MAGIC)
-                self._close_conn(c)
+                log(f'KSH2 magic 错（{c.addr}），回 code=3 后断开')
+                self._ksh2_fail_and_close(c, seq, K_BAD_MAGIC)
                 return
             if ver != KSH2_VER:
-                log(f'KSH2 版本不支持 ver={ver}（{c.addr}），断开')
-                self._ksh2_reply(c, seq, K_BAD_VER)
-                self._close_conn(c)
+                log(f'KSH2 版本不支持 ver={ver}（{c.addr}），回 code=6 后断开')
+                self._ksh2_fail_and_close(c, seq, K_BAD_VER)
                 return
             if blen > KSH2_MAX_BODY:
                 log(f'KSH2 len 超限 {blen}（{c.addr}），断开')
