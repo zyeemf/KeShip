@@ -592,11 +592,11 @@ class NetBridge:
         return 2 if owner is c else 1
 
     def _ksh2_catalog_body(self, c):
-        boats = self._ksh2_boats()
-        head = struct.pack('<II', 0, (KSH2_MAX_SUBS << 16) | 800)
+        """CATALOG 正文 = 一段接一段，读到正文用完为止（无 count/caps 前缀，协议 §4.2）。"""
+        sails = self._ksh2_boats()
         segs = []
-        used = len(head)
-        for b in boats:
+        used = 0
+        for b in sails:
             P, S = len(b['thrusters']), len(b['sensors'])
             seg = bytearray(b['wire'])
             # 段头 40 B：name[32] + P + S + controlled + 2 B 保留。
@@ -617,7 +617,7 @@ class NetBridge:
                 break
             segs.append(bytes(seg))
             used += len(seg)
-        return struct.pack('<II', len(segs), (KSH2_MAX_SUBS << 16) | 800) + b''.join(segs)
+        return b''.join(segs)
 
     # ---------------- KSH2：命令 ----------------
     def _ksh2_subscribe(self, c, seq, body):
