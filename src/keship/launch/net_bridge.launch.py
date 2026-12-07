@@ -104,7 +104,7 @@ def generate_launch_description():
                         'direct = 按 TCP 对端地址；也可填具体 IP'),
         DeclareLaunchArgument(
             'teaching_port', default_value='9901',
-            description='教学模式 TCP 端口（定长二进制 32 B 命令 / 64 B 遥测，供 C# 课程使用）；'
+            description='KSH2 外部协议 TCP 端口（16 B 统一帧头，供 C# 课程使用）；'
                         '0 = 关闭，不影响 JSON 通道'),
         OpaqueFunction(function=_launch_setup),
     ])

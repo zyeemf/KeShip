@@ -26,7 +26,6 @@ from collections import deque
 PROTO_V = 2
 MAX_DGRAM = 1400            # UDP 单包上限，避免 IP 分片
 MAX_TCP_FRAME = 1 << 20     # TCP 单帧上限 1 MB
-TX_QUEUE_MAX = 2000         # 出向帧队列上限，满则丢最旧
 LOOP_SEC = 0.05             # 主循环周期
 RESCAN_SEC = 2.0            # ROS 图重扫周期（DDS 发现有时延，模型后加能自愈）
 PLATFORM_CHECK_SEC = 5.0    # 检查平台是否还活着的周期
@@ -38,21 +37,6 @@ PWM_MIN, PWM_MID, PWM_MAX = 1000, 1500, 2000
 SENSOR_RATE = {'imu': 100, 'navsat': 10, 'magnetometer': 10}   # 仅用于 capabilities 展示
 
 # ============================================================================
-# 教学模式（定长二进制通道）
-#
-# 为「只学过 TcpClient / NetworkStream / BitConverter」的学生准备：不用 JSON、
-# 不用长度前缀，收发的都是定长字节数组，用 BitConverter 读即可。
-#
-#   TCP 9901  命令 32 B / 响应 16 B（QUERY 成功响应后跟分层表）
-#   UDP 9902  遥测 96 B（magic+kind+船名+7double；**原样转发**传感器量）
-#
-# 字节序：**小端**（与学生端 BitConverter 的本机字节序一致）。
-# 现有 JSON 通道（TCP/UDP 9900）**完全不受影响**，两者互不干扰。
-#
-# ⚠ 职责边界（2026-12-03 张老师定）：网关只做通信，**不做数据处理**。
-#   四元数→欧拉角、经纬度→东/北米等换算由客户端完成（与 D8 一致）。
-# ============================================================================
-# ============================================================================
 # KSH2 外部通信协议（TCP 9901 命令/应答 + UDP 9902 遥测）
 #
 # 设计正文：doc/SL-11/教学/网关通信协议_KSH2_v1.md
@@ -60,6 +44,13 @@ SENSOR_RATE = {'imu': 100, 'navsat': 10, 'magnetometer': 10}   # 仅用于 capab
 #   上行 6 种：QUERY SUBSCRIBE THRUST RELEASE PING UNSUBSCRIBE
 #   下行 4 种：REPLY CATALOG TELEMETRY PONG
 #   寻址用名字；一条船同一时刻只有一个控制者（独占）
+#
+# 面向「只学过 TcpClient / NetworkStream / BitConverter」的学生：不用 JSON、
+# 不用长度前缀，收发都是定长字节数组，用 BitConverter 读即可（教学适配，
+# 不改变协议条款）。现有 JSON 通道（TCP/UDP 9900）**完全不受影响**。
+#
+# ⚠ 职责边界（2026-12-03 张老师定）：网关只做通信，**不做数据处理**。
+#   四元数→欧拉角、经纬度→东/北米等换算由客户端完成（与 D8 一致）。
 # ============================================================================
 KSH2_MAGIC = 0x4B534832
 KSH2_VER = 1
@@ -84,7 +75,8 @@ KSH2_USER_TIMEOUT_MS = 10000
 TK_IMU, TK_GNSS = 1, 2
 TK_OF = {'imu': TK_IMU, 'navsat': TK_GNSS, 'magnetometer': 3,
          'wind': 4, 'camera': 5, 'sonar': 6, 'ultrasonic': 6}
-TK_VALUES = {'imu': 7, 'navsat': 6, 'magnetometer': 4}
+# IMU: t + q(4) + wx + wy + wz + ax + ay + az = 11（xyz 自然顺序）
+TK_VALUES = {'imu': 11, 'navsat': 6, 'magnetometer': 4}
 
 
 def ksh2_name(text, width):
@@ -166,11 +158,6 @@ def resolve_host_ip():
     except OSError:
         pass
     return ''
-
-
-def detect_broadcast_addr():
-    """兼容旧调用：只要广播地址。"""
-    return detect_net_info()[1]
 
 
 def parse_args(argv):
@@ -297,9 +284,6 @@ class Conn:
         self.ctrl = set()                 # KSH2：本连接持有的控制权（独占）
         self.last_rx = time.monotonic()   # KSH2：最后一次有效帧时刻（看门狗）
 
-    def udp_addr(self):
-        return (self.addr[0], self.udp_port) if self.udp_port else None
-
 
 # ============================================================================
 class NetBridge:
@@ -324,6 +308,7 @@ class NetBridge:
         self.ch_last = {}                  # (model, tname) -> (last_cmd_mono, ttl_s, value)
         self.owner = {}                    # KSH2：model -> 持有控制权的连接（独占）
         self.tlm_seq = {}                  # KSH2：(ip, port, model, sensor) -> 遥测计数
+        self._ksh2_warned = set()          # KSH2：不合规名字只告警一次
         self.ros_subs = {}                 # (model, kind, sname) -> subscription
 
         self.seq = 0
@@ -435,7 +420,8 @@ class NetBridge:
                 s, addr = self.teach_listen.accept()
             except (BlockingIOError, OSError):
                 return
-            if len(self.conns) >= KSH2_MAX_CONNS:
+            # 只数 KSH2 连接：JSON 通道（9900）不占 KSH2 的 32 个名额（协议 §5.7）
+            if sum(1 for x in self.conns.values() if x.teach) >= KSH2_MAX_CONNS:
                 try:
                     s.sendall(ksh2_frame(T_REPLY, 0, struct.pack('<id', K_RES, 0.0)))
                 except OSError:
@@ -522,6 +508,8 @@ class NetBridge:
         c.tx.append(struct.pack('>I', len(blob)) + blob)
 
     def _flush_conns(self):
+        # 只有 KSH2 连接用出向队列（上限 KSH2_TX_LIMIT，协议 §5.6）；
+        # JSON 通道遥测是 UDP 直发（enqueue），不存在队列积压。
         for c in list(self.conns.values()):
             while c.tx:
                 chunk = c.tx[0]
@@ -554,18 +542,36 @@ class NetBridge:
         self._ksh2_send(c, ksh2_frame(T_REPLY, seq, struct.pack('<id', int(code), float(value))))
 
     # ---------------- KSH2：名字与目录 ----------------
+    def _ksh2_warn_name(self, key, what):
+        """名字不合规只在首次告警（协议 §1），避免每帧遥测/每次 QUERY 刷屏。"""
+        if key in self._ksh2_warned:
+            return
+        self._ksh2_warned.add(key)
+        log(f'KSH2 不对外暴露：{what} 不合规（须 ASCII；船名≤31、推进器/传感器名≤15）；'
+            f'仿真内不受影响，建议改为 ASCII 名')
+
     def _ksh2_boats(self):
         """对外可见的船：名字必须是合法 ASCII 且不超宽（协议 §1）。"""
         out = []
         for name in sorted(self.cat.models):
             wire = ksh2_name(name, NAME_BOAT)
             if wire is None:
+                self._ksh2_warn_name(('boat', name), f'船名「{name}」')
                 continue
             ent = self.cat.models[name]
-            thrusters = [t for t in (ent.get('thrusters') or [])
-                         if ksh2_name(t['name'], NAME_THR) is not None]
-            sensors = [(k, n) for (k, n) in (ent.get('sensors') or [])
-                       if ksh2_name(n, NAME_SEN) is not None]
+            thrusters = []
+            for t in (ent.get('thrusters') or []):
+                if ksh2_name(t['name'], NAME_THR) is None:
+                    self._ksh2_warn_name(('thr', name, t['name']),
+                                         f"推进器名「{name}/{t['name']}」")
+                    continue
+                thrusters.append(t)
+            sensors = []
+            for (k, n) in (ent.get('sensors') or []):
+                if ksh2_name(n, NAME_SEN) is None:
+                    self._ksh2_warn_name(('sen', name, n), f'传感器名「{name}/{n}」')
+                    continue
+                sensors.append((k, n))
             out.append({'name': name, 'wire': wire,
                         'thrusters': thrusters, 'sensors': sensors})
         return out
@@ -599,10 +605,8 @@ class NetBridge:
         for b in sails:
             P, S = len(b['thrusters']), len(b['sensors'])
             seg = bytearray(b['wire'])
-            # 段头 40 B：name[32] + P + S + controlled + 2 B 保留。
-            # 段长由 40 + 24P + 24S 决定（协议 §4.2），不再单独给 seglen。
-            # 段头 40 B：name[32] + P + S + controlled + rsv(0)。
-            # 段长不由字段给出，客户端按 40 + 24P + 18S 自己算（协议 §4.2）。
+            # 段头 40 B：name[32] + P(2) + S(2) + controlled(2) + rsv(2)。
+            # 段长不单独给字段，客户端按 40 + 24P + 18S 自己算（协议 §4.2）。
             seg += struct.pack('<HHHH', P, S, self._ksh2_ctrl_flag(c, b['name']), 0)
             for t in b['thrusters']:
                 seg += ksh2_name(t['name'], NAME_THR)
@@ -634,11 +638,11 @@ class NetBridge:
             self._ksh2_reply(c, seq, K_BAD_VALUE)
             return
         ip = socket.inet_ntoa(body[32:36])
-        if ip in ('0.0.0.0', '255.255.255.255'):
+        if ip == '0.0.0.0':                       # 全 0 = 由网关自动选可达地址（协议 §3.2）
             dest = self.tlm_target(c, port)
         else:
             first = int(ip.split('.')[0])
-            if first >= 224:                      # 组播/保留段不受理
+            if first >= 224:                      # 224/4 组播 + 240/4 保留（含 255.255.255.255 广播）
                 self._ksh2_reply(c, seq, K_BAD_VALUE)
                 return
             dest = (ip, port)
@@ -772,8 +776,10 @@ class NetBridge:
                 self._ksh2_fail_and_close(c, seq, K_BAD_VER)
                 return
             if blen > KSH2_MAX_BODY:
-                log(f'KSH2 len 超限 {blen}（{c.addr}），断开')
-                self._close_conn(c)
+                # 协议 §4.0：任何错误都用 REPLY。正文虽未到，但 seq 已解出，
+                # 与 magic/ver 错同样先同步回帧再断开，不静默断连。
+                log(f'KSH2 len 超限 {blen}（{c.addr}），回 code=5 后断开')
+                self._ksh2_fail_and_close(c, seq, K_BAD_VALUE)
                 return
             if len(c.buf) < KSH2_HDR + blen:
                 return
@@ -831,9 +837,11 @@ class NetBridge:
         stamp = getattr(getattr(msg, 'header', None), 'stamp', None)
         t = (stamp.sec + stamp.nanosec * 1e-9) if stamp is not None else 0.0
         if kind == 'imu':
+            # 顺序：t, q(4), wx, wy, wz, ax, ay, az（xyz 自然顺序）
             q = msg.orientation
-            vals = [t, q.x, q.y, q.z, q.w,
-                    msg.angular_velocity.z, msg.linear_acceleration.x]
+            w = msg.angular_velocity
+            a = msg.linear_acceleration
+            vals = [t, q.x, q.y, q.z, q.w, w.x, w.y, w.z, a.x, a.y, a.z]
         elif kind == 'navsat':
             st = getattr(msg, 'status', None)
             vals = [t, msg.latitude, msg.longitude, msg.altitude,
@@ -1332,8 +1340,14 @@ def on_model_ready(bridge, msg):
         ent = bridge.cat.models.pop(name, None)
         changed = ent is not None
         bridge.release(name)
+        # 协议 §5.3 / §7 #34：模型删除必须「立即清 owner 与订阅」。
+        # 漏清 owner 时，同名模型重新加载后旧连接仍占控制权，其他客户端恒 code=7
+        # （直到旧连接断开或 50 s 看门狗），课堂「删模型再重加」必现。
+        bridge.owner.pop(name, None)
         for c in bridge.conns.values():
-            c.subs.discard(name)
+            c.subs.discard(name)          # JSON 通道订阅
+            c.dest.pop(name, None)        # KSH2 遥测目的地
+            c.ctrl.discard(name)          # KSH2 控制归属
         for key in list(bridge.ros_subs):
             if key[0] == name:
                 try:
