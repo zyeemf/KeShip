@@ -249,6 +249,56 @@ Rectangle {
         }
     }
 
+    /// 勾选型菜单项（2026-12-10 视图菜单新增）
+    /// 不用 QML 原生 checkable —— 它会自增 toggle checked，与 C++ 属性绑定冲突
+    /// （通信菜单曾踩此坑，见其"文本前缀"注释）。改为自绘勾选框 + isChecked 绑定属性。
+    component StyledCheckMenuItem: MenuItem {
+        id: cmi
+        property bool isChecked: false
+        leftPadding: 12
+        rightPadding: 12
+        topPadding: 6
+        bottomPadding: 6
+        font.pixelSize: 12
+        background: Rectangle {
+            implicitWidth: 150
+            implicitHeight: 30
+            radius: theme.radiusMenu
+            antialiasing: true
+            color: !cmi.enabled   ? theme.disabledBg :
+                   cmi.highlighted ? theme.primary :
+                   cmi.hovered     ? theme.primaryHover : theme.surface
+        }
+        contentItem: Row {
+            spacing: 8
+            Rectangle {
+                width: 14; height: 14
+                anchors.verticalCenter: parent.verticalCenter
+                color: cmi.isChecked ? theme.primary : theme.surface
+                border.color: theme.borderStrong
+                border.width: 1
+                radius: 2
+                antialiasing: true
+                Text {
+                    text: "✓"
+                    visible: cmi.isChecked
+                    anchors.centerIn: parent
+                    color: theme.textOnDark
+                    font.pixelSize: 11
+                    font.bold: true
+                }
+            }
+            Text {
+                text: cmi.text
+                font: cmi.font
+                color: !cmi.enabled    ? theme.textFaint :
+                       cmi.highlighted  ? theme.textOnDark : theme.text
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
+        }
+    }
+
     component StyledSeparator: MenuSeparator {
         leftPadding: 8
         rightPadding: 8
@@ -458,7 +508,7 @@ Rectangle {
                         StyledMenuItem { text: "载入模型（stl\\dae等）"
                             onTriggered: { loadMenu.close(); MenuPluginKeship.OnBtn_LoadRawModel(); } }
                         StyledMenuItem { text: "生成数学船型"
-                            onTriggered: { loadMenu.close(); MenuPluginKeship.OnBtn_NewMathHull(); } }
+                            onTriggered: { loadMenu.close(); MenuPluginKeship.OnBtn_NewMathHull(""); } }
                         StyledMenuItem { text: "生成圆柱体"
                             onTriggered: { loadMenu.close(); MenuPluginKeship.OnBtn_CylinderBuoyancyTest(); } }
                         StyledSeparator {}
@@ -469,17 +519,34 @@ Rectangle {
                             onTriggered: { loadMenu.close(); MenuPluginKeship.OnBtn_AddWaterArea(); } }
                     }
 
-                    /// "视图"下拉：传感器结构模型（内置 glb）在 3D 场景中的显示开关
-                    /// 2026-10-30 新增 —— 结构模型挡船体时一键隐藏；开关靠重建模型生效
+                    /// "视图"下拉（2026-12-10 改为勾选形式）
+                    /// ① 结构模型（传感器+设备装饰）显示开关
+                    /// ② 原点 NED 三色轴显示开关
+                    /// ③ 回到初始视角按钮
                     StyledMenu {
                         id: viewMenu
-                        StyledMenuItem {
-                            text: MenuPluginKeship.structVisualVisible
-                                  ? qsTr("隐藏结构模型")
-                                  : qsTr("显示结构模型")
+                        StyledCheckMenuItem {
+                            text: qsTr("结构模型")
+                            isChecked: MenuPluginKeship.structVisualVisible
                             onTriggered: {
                                 viewMenu.close();
                                 MenuPluginKeship.OnToggleStructVisual();
+                            }
+                        }
+                        StyledCheckMenuItem {
+                            text: qsTr("原点坐标轴")
+                            isChecked: MenuPluginKeship.axesVisible
+                            onTriggered: {
+                                viewMenu.close();
+                                MenuPluginKeship.OnToggleAxesVisible(!MenuPluginKeship.axesVisible);
+                            }
+                        }
+                        StyledSeparator {}
+                        StyledMenuItem {
+                            text: qsTr("回到初始视角")
+                            onTriggered: {
+                                viewMenu.close();
+                                MenuPluginKeship.OnResetView();
                             }
                         }
                     }
@@ -605,6 +672,9 @@ Rectangle {
                     property var treeExpanded: ({})
                     property string treeFilter: ""
                     property var treeRows: buildRows()
+                    // 2026-12-10：搜索真实命中项数（不含为显示层级而保留的组行），
+                    // 由 buildRows() 过滤时同轮统计，避免命中提示误报"3 项"实则 1 项。
+                    property int treeHitCount: 0
 
                     function buildRows() {
                         // ★ 绑定依赖收集铁律：函数内访问的全部响应式属性必须**无条件地**
@@ -656,6 +726,7 @@ Rectangle {
                         }
                         // 折叠判定 + 过滤（搜索模式下不折叠遮蔽，全部显示）
                         var out = []
+                        var hitCount = 0
                         for (i = 0; i < base.length; ++i) {
                             r = base[i]
                             if (f.length && !kept[i]) continue
@@ -682,6 +753,9 @@ Rectangle {
                                     if (ex[r.chain + "/sub"] === false) continue
                                 }
                             }
+                            // 真实命中数：搜索时只数实体行（model/water/sub），
+                            // 不数为显示层级保留的 group 行——否则"命中 3 项"实为 1 个模型。
+                            if (f.length && r.kind !== "group") hitCount++
                             // 输出纯 JS 对象（显式拷贝字段 + 预计算 label），
                             // 避免 QVariantMap 桥接对象动态属性在 model 传递中丢失
                             // 折叠箭头由 delegate 绘制，组行 label 不再拼 +/- 前缀
@@ -692,6 +766,10 @@ Rectangle {
                                        isStatic: r.isStatic, mathHull: r.mathHull,
                                        label: label })
                         }
+                        // ★ 必须显式限定：JS 函数内裸名赋值会被当成局部变量/全局写入，
+                        //   不写到 GroupBox 属性上（与 treeFilter 那次"落全局"同类坑），
+                        //   还会让组件作用域里的裸名解析失败 ⇒ searchHint 报 ReferenceError。
+                        tab1ModelBox.treeHitCount = hitCount
                         return out
                     }
 
@@ -706,13 +784,22 @@ Rectangle {
                         // 2026-09-18 修复"输入文本显示不全"：原写死 height: 30 与 TextField
                         // 内建上下 padding 叠加，文字被顶到上沿、下半截发虚。
                         // 改用 implicitHeight 由内容推导，并显式声明垂直居中。
-                        implicitHeight: theme.hStandard
+                        height: theme.hStandard
+                        implicitHeight: height
+                        // ★ 2026-12-10 张老师实拍纠正：被切的是**上半截**（不是下半截）。
+                        // 根因：Material 样式 TextField 默认 topPadding 很大（为浮动 label 预留），
+                        // 32px 框高下把文字推到框下方 ⇒ 顶部被框边界裁掉。
+                        // 必须显式覆盖内边距（verticalAlignment 无法抵消 padding）。
+                        topPadding: 2
+                        bottomPadding: 2
+                        leftPadding: 8
+                        rightPadding: 8
                         verticalAlignment: TextInput.AlignVCenter
                         placeholderText: qsTr("搜索模型 / 水域 / 子世界")
-                        font.pixelSize: theme.fontSmall
+                        font.pixelSize: theme.fontBody
                         // 搜索实际由 QML 侧完成（treeFilter → buildRows() 过滤），
                         // 原调用的 OnSearchModel 只是 C++ 侧一个打印空壳，误导性，已移除。
-                        onTextEdited: treeFilter = searchField.text
+                        onTextEdited: tab1ModelBox.treeFilter = searchField.text
                     }
 
                     // 搜索命中数：放在搜索框**正下方**的独立信息行。
@@ -727,8 +814,10 @@ Rectangle {
                         anchors.rightMargin: 8
                         height: searchField.text.length > 0 ? 14 : 0
                         visible: height > 0
+                        // 2026-12-10：改用 treeHitCount（真实命中实体数），
+                        // 原先 modelListView.count 含为显示层级保留的 group 行 → 虚报（1 项显示 3 项）。
                         text: searchField.text.length > 0
-                              ? qsTr("命中 %1 项").arg(modelListView.count) : ""
+                              ? qsTr("命中 %1 项").arg(tab1ModelBox.treeHitCount) : ""
                         font.pixelSize: theme.fontTiny
                         color: theme.textDim
                     }
@@ -1167,7 +1256,7 @@ Rectangle {
                                 } else if (expId === "MS-01") {
                                     MenuPluginKeship.OnBtn_MS01_TurningCircle();
                                 } else if (expId === "HS-01") {
-                                    MenuPluginKeship.OnBtn_NewMathHull();
+                                    MenuPluginKeship.OnBtn_NewMathHull("HS-01 型线图与静水力曲线");
                                 } else if (expId === "SD-05") {
                                     MenuPluginKeship.OnBtn_InertiaCalculator();
     } else if (expId === "SD-06") {

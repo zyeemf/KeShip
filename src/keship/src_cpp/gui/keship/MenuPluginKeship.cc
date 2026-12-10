@@ -33,6 +33,7 @@
 #include <QJsonArray>
 
 #include <gz/msgs/stringmsg.pb.h>
+#include <gz/msgs/pose.pb.h>
 #include <gz/msgs/world_control.pb.h>
 #include <gz/msgs/pose_v.pb.h>
 #include <gz/msgs/param.pb.h>
@@ -1308,6 +1309,68 @@ void MenuPluginKeship::OnToggleStructVisual()
   NotifyModelListChanged();
 }
 
+////////////////////////////////////////////////////////////////////////////////
+void MenuPluginKeship::OnToggleAxesVisible(bool _visible)
+{
+  /// 原点 NED 三色轴是 world SDF 里的静态 model（keship_ned_axes）。
+  /// gz-sim 8 无运行时 set_visible 服务 ⇒ 用 set_pose 把它移到 z=−1000（视锥外）实现隐藏、
+  /// 移回 z=0.4 实现显示。model 是 static、无碰撞，移动不影响物理。
+  gz::msgs::Pose req;
+  req.set_name("keship_ned_axes");
+  req.mutable_position()->set_x(0.0);
+  req.mutable_position()->set_y(0.0);
+  req.mutable_position()->set_z(_visible ? 0.4 : -1000.0);
+  gz::msgs::Boolean rep;
+  bool result = false;
+  const bool ok = this->modelManager->GetNode().Request(
+      "/world/keship_world/set_pose", req, 1000, rep, result);
+
+  if (ok && result)
+  {
+    axesVisible_ = _visible;
+    emit AxesVisibleChanged();
+  }
+  std::cout << "keship: 原点坐标轴显示 = " << (_visible ? "开" : "关")
+            << " (" << ((ok && result) ? "成功" : "失败") << ")" << std::endl;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+void MenuPluginKeship::OnResetView()
+{
+  /// 恢复初始视角（2026-12-10 定稿，源码实证后重写）：
+  /// ★ /gui/camera/pose 是 ViewAngle **发布的相机状态**（只读），发消息只会更新其缓存，
+  ///   不会移动相机（CamPoseCb 只改 camPose + 发 CamPoseChanged，不设 moveToPoseValue）。
+  /// 真正移动相机的是 ViewAngle 的 public slot SetCamPose(x,y,z,roll,pitch,yaw)，
+  /// 它设置 moveToPoseValue ⇒ OnRender() 经 MoveToHelper 动画移动相机。
+  /// 这里用 Qt 元对象跨插件调用（同步可靠，不走 transport）。
+  gz::gui::Plugin *viewAngle = nullptr;
+  if (gz::gui::App())
+  {
+    const auto plugins = gz::gui::App()->findChildren<gz::gui::Plugin *>();
+    for (gz::gui::Plugin *p : plugins)
+    {
+      if (p && p->metaObject() &&
+          QString(p->metaObject()->className()).contains("ViewAngle"))
+      {
+        viewAngle = p;
+        break;
+      }
+    }
+  }
+
+  bool ok = false;
+  if (viewAngle)
+  {
+    /// world SDF 定稿 camera_pose = -14.87 0 2.0 0 0.13 0（距原点 15 m、俯角 +0.13 rad）
+    ok = QMetaObject::invokeMethod(viewAngle, "SetCamPose",
+        Q_ARG(double, -14.87), Q_ARG(double, 0.0), Q_ARG(double, 2.0),
+        Q_ARG(double, 0.0), Q_ARG(double, 0.13), Q_ARG(double, 0.0));
+  }
+  std::cout << "keship: 恢复初始视角 "
+            << (ok ? "成功" : (viewAngle ? "调用 SetCamPose 失败" : "未找到 ViewAngle 插件"))
+            << " (-14.87, 0, 2.0, pitch +0.13)" << std::endl;
+}
+
 /////////////////////////////////////////////////
 void MenuPluginKeship::OnBtn_LoadModel()
 {
@@ -2220,11 +2283,12 @@ void MenuPluginKeship::OnBtn_SD10_OffsetsHull()
   dialog->show();
 }
 
-void MenuPluginKeship::OnBtn_NewMathHull()
+void MenuPluginKeship::OnBtn_NewMathHull(const QString &_windowTitle)
 {
   /// ★ 2026-10-25：实例名称与生成位姿改由对话框输入（此前名称取自船型名、
   ///   位姿固定 {0, 0, D/2+0.1, 0, 0, 0}）—— HS-01 与本入口是同一个函数，改这里两处同时生效
-  auto *dialog = new ShipHullDialog(this->GetModelNames());
+  /// 2026-12-10：标题由入口传入（HS-01 传实验名，通用入口留空 → 默认标题）
+  auto *dialog = new ShipHullDialog(this->GetModelNames(), nullptr, _windowTitle);
   dialog->setAttribute(Qt::WA_DeleteOnClose);
   QObject::connect(dialog, &ShipHullDialog::spawnRequested, this,
     [this, dialog](keship::ShipHullSpec spec, std::string name) {
