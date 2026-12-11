@@ -32,8 +32,10 @@ class ShipHullDialog : public QDialog {
   Q_OBJECT
  public:
   /// @param _instanceNames 现有实例名列表（重名校验用；可空）
+  /// @param _windowTitle 窗口标题（HS-01 实验入口传实验名；通用入口留空用默认标题）
   explicit ShipHullDialog(const QStringList &_instanceNames = QStringList(),
-                          QWidget *_parent = nullptr);
+                          QWidget *_parent = nullptr,
+                          const QString &_windowTitle = QString());
   ~ShipHullDialog() override = default;
 
   /// 生成位姿（x/y/z 米，roll/pitch/yaw 弧度）—— 与 SpawnMathHull 的 _pos 同口径

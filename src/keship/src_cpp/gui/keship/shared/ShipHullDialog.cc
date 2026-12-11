@@ -128,9 +128,10 @@ static ShipHullSpec mapType(int _idx, double L, double B, double D, double rho) 
   }
 }
 
-ShipHullDialog::ShipHullDialog(const QStringList &_instanceNames, QWidget *_parent)
+ShipHullDialog::ShipHullDialog(const QStringList &_instanceNames, QWidget *_parent,
+                               const QString &_windowTitle)
     : QDialog(_parent), instanceNames_(_instanceNames) {
-  setWindowTitle("新建数学船型");
+  setWindowTitle(_windowTitle.isEmpty() ? QString("新建数学船型") : _windowTitle);
   setAttribute(Qt::WA_DeleteOnClose);
   resize(720, 760);
   /// 2026-10-25：防止被拖成 274×129 那种"压坏"的尺寸（原 minimumSizeHint 太小）
