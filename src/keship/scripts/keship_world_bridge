@@ -55,6 +55,15 @@ class KeshipWorldBridge(Node):
         'Lidar':        ('scan',         'sensor_msgs/msg/LaserScan',      'gz.msgs.LaserScan'),
     }
 
+    # ★ 2026-12-12 SL-11 Phase 3：一个传感器类型可有多条桥。
+    #   Lidar 的 `<topic>` 发 LaserScan，gz 还在同前缀下额外发 `/points`
+    #   （gz.msgs.PointCloudPacked）⇒ 主桥之外追加 PointCloud2 桥。
+    #   格式：类型 → [(ROS/GZ 话题后缀, ROS 类型, GZ 类型), ...]
+    EXTRA_SENSOR_MAP = {
+        'Lidar': [('points', 'sensor_msgs/msg/PointCloud2',
+                   'gz.msgs.PointCloudPacked')],
+    }
+
     # ★ 2026-10-02：**渲染型**传感器（会拉起渲染管线）→ 桥接采用 lazy。
     #   依据：零订阅 ⇒ 传感器不启动 ⇒ 不渲染 ⇒ 不泄漏（实测）；
     #        取消订阅 ⇒ 立即停止增长（实测）；而 d3d12 后端在渲染时持续泄漏。
@@ -106,6 +115,7 @@ class KeshipWorldBridge(Node):
 
         # 传感器（GZ → ROS）；渲染型走 lazy
         sensor_count = 0
+        extra_count = 0
         lazy_count = 0
         for s in sensors:
             s_type = s.get('type', '')
@@ -125,6 +135,13 @@ class KeshipWorldBridge(Node):
             if is_lazy:
                 lazy_count += 1
 
+            # ★ 2026-12-12 SL-11 Phase 3：同传感器实例的附加桥（Lidar 的 PointCloud2）
+            for suffix, extra_ros_msg, extra_gz_msg in self.EXTRA_SENSOR_MAP.get(s_type, []):
+                entries.append(self._yaml_entry(
+                    f'{ros_topic}/{suffix}', f'{gz_topic}/{suffix}',
+                    extra_ros_msg, extra_gz_msg, 'GZ_TO_ROS', lazy=is_lazy))
+                extra_count += 1
+
         os.makedirs(self.bridge_dir_, exist_ok=True)
         yaml_path = self._bridge_yaml_path(model_name)
         with open(yaml_path, 'w', encoding='utf-8') as f:
@@ -140,6 +157,7 @@ class KeshipWorldBridge(Node):
         self.get_logger().info(
             f'[{model_name}] 启动 bridge: {len(thrusters)} 个推进器, '
             f'{sensor_count} 个传感器（其中 {lazy_count} 个 lazy 渲染型）'
+            f' + {extra_count} 条附加桥'
             f' | YAML={yaml_path}')
         proc = subprocess.Popen(args, start_new_session=True,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
