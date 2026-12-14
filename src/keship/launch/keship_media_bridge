@@ -1,0 +1,527 @@
+#!/usr/bin/env python3
+"""KeShip 媒体桥（KSHM v1）—— 独立 TCP 9910，不碰控制网关。
+
+职责：
+  * 订阅 ROS 2 相机 / PointCloud2 / LaserScan；
+  * 相机按原生分辨率编码 JPEG（默认 q80，cap=0 不缩放）；
+  * 点云按自描述布局原样转发（字段名/偏移/类型不写死）；
+  * 每个流 latest-wins，慢客户端发送超时即断开；
+  * 只读 ROS，不发布任何控制话题。
+
+设计正文：doc/SL-11/媒体传输_KSHM_v1.md
+"""
+
+import argparse
+import os
+import signal
+import socket
+import struct
+import sys
+import threading
+import time
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import Image, LaserScan, PointCloud2
+
+MAGIC = 0x4B53484D  # "KSHM"
+VERSION = 1
+
+MSG_STREAM_INFO = 1
+MSG_CAMERA_JPEG = 2
+MSG_POINTCLOUD = 3
+MSG_LASERSCAN = 4
+MSG_ERROR = 5
+MSG_HEARTBEAT = 6
+
+KIND_CAMERA = 1
+KIND_POINTCLOUD = 2
+KIND_LASERSCAN = 3
+
+HEADER = struct.Struct('<IHHIIQII')  # magic, ver, type, flags, seq, stamp_ns, len, stream_id
+STREAM_INFO = struct.Struct('<HHIIII')  # name_len, kind, rate_millihz, width_hint, height_hint, reserved
+CAMERA = struct.Struct('<IIB3xI')  # width, height, encoding(0=JPEG), data_len
+CLOUD = struct.Struct('<IIIIIII')  # width, height, point_step, row_step, num_fields, flags, data_len
+CLOUD_FIELD = struct.Struct('<HBBI')  # name_len, datatype, count, offset
+SCAN = struct.Struct('<IfffffffI')  # count, angle_min/max/inc, range_min/max, time_inc, scan_time, flags
+
+CLOUD_FLAG_BIGENDIAN = 0x1
+CLOUD_FLAG_DENSE = 0x2
+CLOUD_FLAG_ORGANIZED = 0x4
+SCAN_FLAG_INTENSITIES = 0x1
+
+
+def now_ns():
+    return time.time_ns()
+
+
+def stamp_ns(msg):
+    try:
+        s = msg.header.stamp
+        ns = int(s.sec) * 1_000_000_000 + int(s.nanosec)
+        return ns if ns else now_ns()
+    except Exception:
+        return now_ns()
+
+
+def make_frame(msg_type, flags, seq, stamp, stream_id, payload):
+    return HEADER.pack(MAGIC, VERSION, msg_type, flags, seq & 0xFFFFFFFF,
+                       stamp & 0xFFFFFFFFFFFFFFFF, len(payload), stream_id) + payload
+
+
+def make_stream_info(info):
+    name = info.name.encode('utf-8')
+    payload = STREAM_INFO.pack(len(name), info.kind, info.rate_millihz,
+                               info.width_hint, info.height_hint, 0) + name
+    return make_frame(MSG_STREAM_INFO, 0, 0, now_ns(), info.stream_id, payload)
+
+
+def make_error(code, text, stream_id=0):
+    body = text.encode('utf-8', errors='replace')
+    return make_frame(MSG_ERROR, code & 0xFFFFFFFF, 0, now_ns(), stream_id, body)
+
+
+def make_heartbeat():
+    return make_frame(MSG_HEARTBEAT, 0, 0, now_ns(), 0, b'')
+
+
+@dataclass
+class StreamInfo:
+    stream_id: int
+    name: str
+    kind: int
+    topic: str
+    rate_millihz: int = 0
+    width_hint: int = 0
+    height_hint: int = 0
+
+
+class Client:
+    """一个 TCP 客户端。所有流共用一个 socket，发送必须串行。"""
+
+    _next_id = 1
+
+    def __init__(self, sock, addr, send_timeout_s, log):
+        self.sock = sock
+        self.addr = addr
+        self.log = log
+        self.send_timeout_s = send_timeout_s
+        self.send_lock = threading.Lock()
+        self.closed = False
+        self.client_id = Client._next_id
+        Client._next_id += 1
+
+    def send(self, frame):
+        with self.send_lock:
+            if self.closed:
+                return False
+            try:
+                self.sock.sendall(frame)
+                return True
+            except OSError as exc:
+                self.log('客户端 %s 发送失败/超时（%s），断开' % (self.addr, exc))
+                self.close()
+                return False
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+class MediaStream:
+    """一个 ROS 话题 → 一个 KSHM 流；latest-wins，不排队。"""
+
+    def __init__(self, server, info, serializer):
+        self.server = server
+        self.info = info
+        self.serializer = serializer
+        self.msg_type = {
+            KIND_CAMERA: MSG_CAMERA_JPEG,
+            KIND_POINTCLOUD: MSG_POINTCLOUD,
+            KIND_LASERSCAN: MSG_LASERSCAN,
+        }[info.kind]
+        self.cond = threading.Condition()
+        self.latest = None
+        self.seq = 0
+        self.sent_frames = 0
+        self.sent_bytes = 0
+        self.dropped = 0
+        self.serialize_errors = 0
+        self.last_stat_frames = 0
+        self.last_stat_bytes = 0
+        self.last_stat_time = time.monotonic()
+        self.thread = threading.Thread(target=self._run, name='media-%s' % info.name, daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def submit(self, msg):
+        with self.cond:
+            if self.latest is not None:
+                self.dropped += 1
+            self.latest = msg
+            self.cond.notify()
+
+    def wake(self):
+        with self.cond:
+            self.cond.notify_all()
+
+    def _run(self):
+        while not self.server.stop_event.is_set():
+            with self.cond:
+                while self.latest is None and not self.server.stop_event.is_set():
+                    self.cond.wait(0.5)
+                if self.server.stop_event.is_set():
+                    return
+                msg = self.latest
+                self.latest = None
+            if not self.server.has_clients():
+                continue
+            try:
+                payload, flags = self.serializer(msg)
+            except Exception as exc:  # noqa: BLE001 - 单帧失败不能拖垮桥
+                self.serialize_errors += 1
+                self.server.log('流 %s 序列化失败：%s' % (self.info.name, exc))
+                continue
+            if len(payload) > self.server.max_payload_bytes:
+                self.dropped += 1
+                self.server.log('流 %s 单帧 %d B 超过上限 %d B，丢弃（未缩放）' % (
+                    self.info.name, len(payload), self.server.max_payload_bytes))
+                continue
+            self.seq = (self.seq + 1) & 0xFFFFFFFF
+            frame = make_frame(self.msg_type, flags, self.seq, stamp_ns(msg),
+                               self.info.stream_id, payload)
+            if self.server.broadcast(frame):
+                self.sent_frames += 1
+                self.sent_bytes += len(frame)
+            else:
+                self.dropped += 1
+
+    def stat_line(self):
+        now = time.monotonic()
+        dt = max(1e-6, now - self.last_stat_time)
+        df = self.sent_frames - self.last_stat_frames
+        db = self.sent_bytes - self.last_stat_bytes
+        line = ('%s(id=%d kind=%d): %.1f fps, %.2f MB/s, seq=%d, dropped=%d, errors=%d' % (
+            self.info.name, self.info.stream_id, self.info.kind, df / dt, db / dt / 1e6,
+            self.seq, self.dropped, self.serialize_errors))
+        self.last_stat_time = now
+        self.last_stat_frames = self.sent_frames
+        self.last_stat_bytes = self.sent_bytes
+        return line
+
+
+class MediaServer:
+    def __init__(self, bind, port, max_payload_bytes, send_timeout_s, max_clients,
+                 stats_interval_s, log):
+        self.bind = bind
+        self.port = port
+        self.max_payload_bytes = max_payload_bytes
+        self.send_timeout_s = send_timeout_s
+        self.max_clients = max_clients
+        self.stats_interval_s = stats_interval_s
+        self.log = log
+        self.stop_event = threading.Event()
+        self.clients = []
+        self.clients_lock = threading.Lock()
+        self.streams = []
+        self.listener = None
+        self.accept_thread = None
+        self.stats_thread = None
+
+    def add_stream(self, info, serializer):
+        stream = MediaStream(self, info, serializer)
+        self.streams.append(stream)
+        return stream
+
+    def start(self):
+        self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.listener.bind((self.bind, self.port))
+        self.listener.listen(8)
+        self.listener.settimeout(1.0)
+        for stream in self.streams:
+            stream.start()
+        self.accept_thread = threading.Thread(target=self._accept_loop, name='media-accept', daemon=True)
+        self.accept_thread.start()
+        self.stats_thread = threading.Thread(target=self._stats_loop, name='media-stats', daemon=True)
+        self.stats_thread.start()
+        self.log('媒体桥监听 tcp://%s:%d，流=%s' % (
+            self.bind, self.port, ', '.join('%s#%d' % (s.info.name, s.info.stream_id) for s in self.streams)))
+
+    def has_clients(self):
+        with self.clients_lock:
+            return bool(self.clients)
+
+    def _accept_loop(self):
+        while not self.stop_event.is_set():
+            try:
+                conn, addr = self.listener.accept()
+            except socket.timeout:
+                continue
+            except OSError as exc:
+                if not self.stop_event.is_set():
+                    self.log('accept 失败：%s' % exc)
+                break
+            with self.clients_lock:
+                if len(self.clients) >= self.max_clients:
+                    too_many = True
+                else:
+                    too_many = False
+            if too_many:
+                try:
+                    conn.sendall(make_error(1, 'too many clients'))
+                except OSError:
+                    pass
+                conn.close()
+                self.log('拒绝客户端 %s：已达上限 %d' % (addr, self.max_clients))
+                continue
+            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            conn.settimeout(self.send_timeout_s)
+            client = Client(conn, addr, self.send_timeout_s, self.log)
+            # 先发 STREAM_INFO，再挂到广播列表，避免首帧先于流信息。
+            ok = True
+            for stream in self.streams:
+                if not client.send(make_stream_info(stream.info)):
+                    ok = False
+                    break
+            if not ok:
+                client.close()
+                continue
+            with self.clients_lock:
+                self.clients.append(client)
+            self.log('客户端 %s 已连接（id=%d），已发送 %d 条 STREAM_INFO' % (
+                addr, client.client_id, len(self.streams)))
+
+    def broadcast(self, frame):
+        with self.clients_lock:
+            clients = list(self.clients)
+        if not clients:
+            return 0
+        good = []
+        for client in clients:
+            if client.send(frame):
+                good.append(client)
+            else:
+                self._drop_client(client)
+        return len(good)
+
+    def _drop_client(self, client):
+        with self.clients_lock:
+            try:
+                self.clients.remove(client)
+            except ValueError:
+                pass
+
+    def _stats_loop(self):
+        while not self.stop_event.wait(self.stats_interval_s):
+            with self.clients_lock:
+                n = len(self.clients)
+            self.log('stats: clients=%d' % n)
+            for stream in self.streams:
+                self.log('  ' + stream.stat_line())
+
+    def stop(self):
+        self.stop_event.set()
+        for stream in self.streams:
+            stream.wake()
+        if self.listener is not None:
+            try:
+                self.listener.close()
+            except OSError:
+                pass
+        with self.clients_lock:
+            clients = list(self.clients)
+            self.clients.clear()
+        for client in clients:
+            client.close()
+        for thread in (self.accept_thread, self.stats_thread):
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=1.0)
+
+
+def encode_camera(msg, quality):
+    w, h = int(msg.width), int(msg.height)
+    if w <= 0 or h <= 0:
+        raise ValueError('图像尺寸非法 %dx%d' % (w, h))
+    enc = msg.encoding.lower()
+    channels = {'rgb8': 3, 'bgr8': 3, 'rgba8': 4, 'bgra8': 4, 'mono8': 1}.get(enc)
+    if channels is None:
+        raise ValueError('不支持的图像编码 %s' % msg.encoding)
+    row_bytes = w * channels
+    if int(msg.step) < row_bytes:
+        raise ValueError('step=%d < 行字节数 %d' % (msg.step, row_bytes))
+    raw = np.frombuffer(bytes(msg.data), dtype=np.uint8)
+    if int(msg.step) == row_bytes:
+        img = raw.reshape(h, w, channels)
+    else:
+        img = raw.reshape(h, int(msg.step))[:, :row_bytes].reshape(h, w, channels)
+    if enc == 'rgb8':
+        bgr = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+    elif enc == 'rgba8':
+        bgr = cv2.cvtColor(img, cv2.COLOR_RGBA2BGR)
+    elif enc == 'bgra8':
+        bgr = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+    elif enc == 'mono8':
+        bgr = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    else:
+        bgr = img
+    ok, buf = cv2.imencode('.jpg', bgr, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+    if not ok:
+        raise RuntimeError('JPEG 编码失败')
+    jpg = buf.tobytes()
+    return CAMERA.pack(w, h, 0, len(jpg)) + jpg, 0
+
+
+def encode_cloud(msg):
+    data = bytes(msg.data)
+    fields = []
+    for field in msg.fields:
+        name = field.name.encode('utf-8')
+        if len(name) > 65535:
+            raise ValueError('字段名过长')
+        fields.append(CLOUD_FIELD.pack(len(name), int(field.datatype), int(field.count),
+                                       int(field.offset)) + name)
+    flags = 0
+    if msg.is_bigendian:
+        flags |= CLOUD_FLAG_BIGENDIAN
+    if msg.is_dense:
+        flags |= CLOUD_FLAG_DENSE
+    if int(msg.height) > 1:
+        flags |= CLOUD_FLAG_ORGANIZED
+    payload = CLOUD.pack(int(msg.width), int(msg.height), int(msg.point_step), int(msg.row_step),
+                         len(fields), flags, len(data)) + b''.join(fields) + data
+    return payload, flags
+
+
+def encode_scan(msg):
+    ranges = np.asarray(msg.ranges, dtype='<f4')
+    intensities = np.asarray(msg.intensities, dtype='<f4')
+    flags = SCAN_FLAG_INTENSITIES if len(intensities) else 0
+    payload = SCAN.pack(len(ranges), float(msg.angle_min), float(msg.angle_max),
+                        float(msg.angle_increment), float(msg.range_min), float(msg.range_max),
+                        float(msg.time_increment), float(msg.scan_time), flags)
+    payload += ranges.tobytes()
+    if len(intensities):
+        payload += intensities.tobytes()
+    return payload, flags
+
+
+DISABLED_TOPIC_VALUES = ('', 'none', 'off', '-')
+
+
+def parse_topic_arg(value, default_name):
+    if not value:
+        return None
+    value = value.strip()
+    if value.lower() in DISABLED_TOPIC_VALUES:
+        return None
+    if '=' in value:
+        name, topic = value.split('=', 1)
+        name = name.strip() or default_name
+        topic = topic.strip()
+    else:
+        topic = value
+        name = default_name
+    if not topic or topic.lower() in DISABLED_TOPIC_VALUES:
+        return None
+    return name, topic
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='KeShip KSHM 媒体桥（TCP 9910）')
+    parser.add_argument('--bind', default='0.0.0.0', help='监听地址，默认 0.0.0.0')
+    parser.add_argument('--port', type=int, default=9910, help='媒体端口，默认 9910')
+    parser.add_argument('--camera-topic', default='/poc/camera', help='相机 Image 话题；none=禁用')
+    parser.add_argument('--camera-name', default='camera', help='相机流名')
+    parser.add_argument('--lidar-topic', default='/poc/lidar/points', help='PointCloud2 话题；none=禁用')
+    parser.add_argument('--lidar-name', default='lidar3d', help='点云流名')
+    parser.add_argument('--scan-topic', default='/poc/lidar', help='LaserScan 话题；none=禁用')
+    parser.add_argument('--scan-name', default='lidar3d_scan', help='LaserScan 流名')
+    parser.add_argument('--jpeg-quality', type=int, default=80, help='JPEG 质量 1-100，默认 80')
+    parser.add_argument('--max-payload-mb', type=int, default=64, help='单帧 payload 上限（MB），默认 64')
+    parser.add_argument('--send-timeout-ms', type=int, default=1000, help='客户端发送超时（ms），默认 1000')
+    parser.add_argument('--max-clients', type=int, default=4, help='最大客户端数，默认 4')
+    parser.add_argument('--stats-interval', type=float, default=5.0, help='统计日志间隔（秒）')
+    args = parser.parse_args(argv)
+
+    if not (1 <= args.jpeg_quality <= 100):
+        parser.error('--jpeg-quality 必须在 1..100')
+    if args.max_payload_mb <= 0:
+        parser.error('--max-payload-mb 必须为正')
+    if args.send_timeout_ms <= 0:
+        parser.error('--send-timeout-ms 必须为正')
+
+    def log(text):
+        print('[keship_media_bridge] %s' % text, flush=True)
+
+    rclpy.init()
+    node = Node('keship_media_bridge')
+    server = MediaServer(args.bind, args.port, args.max_payload_mb * 1024 * 1024,
+                         args.send_timeout_ms / 1000.0, args.max_clients,
+                         args.stats_interval, log)
+
+    def add_stream(info, serializer, msg_type, topic):
+        if not topic:
+            log('流 %s 已禁用' % info.name)
+            return
+        stream = server.add_stream(info, serializer)
+        node.create_subscription(msg_type, topic, stream.submit, qos_profile_sensor_data)
+        log('订阅 %s → 流 %s(id=%d)' % (topic, info.name, info.stream_id))
+
+    cam = parse_topic_arg(args.camera_topic, args.camera_name)
+    if cam:
+        add_stream(StreamInfo(1, cam[0], KIND_CAMERA, cam[1], 30000), 
+                   lambda m: encode_camera(m, args.jpeg_quality), Image, cam[1])
+    lidar = parse_topic_arg(args.lidar_topic, args.lidar_name)
+    if lidar:
+        add_stream(StreamInfo(2, lidar[0], KIND_POINTCLOUD, lidar[1], 10000), encode_cloud,
+                   PointCloud2, lidar[1])
+    scan = parse_topic_arg(args.scan_topic, args.scan_name)
+    if scan:
+        add_stream(StreamInfo(3, scan[0], KIND_LASERSCAN, scan[1], 10000), encode_scan,
+                   LaserScan, scan[1])
+
+    if not server.streams:
+        log('没有任何流被启用，退出')
+        node.destroy_node()
+        rclpy.shutdown()
+        return 2
+
+    log('相机 cap=0（原生分辨率，不缩放），JPEG q=%d；单帧上限 %d MB' % (
+        args.jpeg_quality, args.max_payload_mb))
+    server.start()
+
+    def on_signal(_sig, _frame):
+        server.stop()
+
+    signal.signal(signal.SIGINT, on_signal)
+    signal.signal(signal.SIGTERM, on_signal)
+
+    try:
+        while rclpy.ok() and not server.stop_event.is_set():
+            rclpy.spin_once(node, timeout_sec=0.2)
+    finally:
+        server.stop()
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

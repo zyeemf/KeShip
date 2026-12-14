@@ -17,8 +17,10 @@
 
 #include "ShipHullGenerator.hh"
 #include "ModelManager.hh"
+#include "Hs01GuideHtml.hh"
 
 class QWidget;
+class DraftVolumeChart;   ///< 定义在 ShipHullDialog.cc（静水力曲线小图）
 
 /// 数学船型参数输入对话框（非模态）
 /// 选择船型 + 输入 L/B/D/ρ → 预览静水力 →「生成模型」发信号 → 外部 spawn
@@ -30,8 +32,10 @@ class ShipHullDialog : public QDialog {
   Q_OBJECT
  public:
   /// @param _instanceNames 现有实例名列表（重名校验用；可空）
+  /// @param _windowTitle 窗口标题（HS-01 实验入口传实验名；通用入口留空用默认标题）
   explicit ShipHullDialog(const QStringList &_instanceNames = QStringList(),
-                          QWidget *_parent = nullptr);
+                          QWidget *_parent = nullptr,
+                          const QString &_windowTitle = QString());
   ~ShipHullDialog() override = default;
 
   /// 生成位姿（x/y/z 米，roll/pitch/yaw 弧度）—— 与 SpawnMathHull 的 _pos 同口径
@@ -54,6 +58,7 @@ class ShipHullDialog : public QDialog {
   void onTypeChanged();
   void onParamChanged();
   void onShowLinesPlan();
+  void onShowGuide();
   void onSpawn();
 
  private:
@@ -88,6 +93,14 @@ class ShipHullDialog : public QDialog {
   QLabel *awLabel_, *cwpLabel_, *ciLabel_;
   QLabel *volLabel_, *kbLabel_, *bmLabel_, *gmLabel_;
   QLabel *draftLabel_;
+
+  /// ★ 2026-11-14（HS-01 卡片 K2）：设计吃水处的**正确口径**，与 HS-05 的 GM(th) 同一组字段
+  ///   （volumeD / AwD / IxD / KBup / BMd / GMd）。旧口径 8 个读数保持不变，两组并排显示，
+  ///   让学生直接看出「甲板口径 vs 设计吃水口径」的差别 —— 这是 HS-01 的教学点。
+  QLabel *volDLabel_, *awDLabel_, *ixDLabel_;
+  QLabel *kbDLabel_, *bmDLabel_, *gmDLabel_;
+  /// ★ 2026-11-14（HS-01 卡片 K5）：排水体积–吃水曲线（draftCurve/volumeCurve）
+  DraftVolumeChart *chart_ = nullptr;
 
   QPushButton *spawnBtn_, *closeBtn_;
 

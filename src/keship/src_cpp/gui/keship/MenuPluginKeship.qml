@@ -214,6 +214,9 @@ Rectangle {
             border.color: theme.borderMenu
             border.width: 1
             radius: theme.radiusPanel
+            // 圆角必须开抗锯齿：默认 false 时 GPU 渲染（WSLg）下圆角边缘会出现
+            // 黑点/杂色像素（2026-11-22 张老师截图发现；离屏软件渲染看不到）
+            antialiasing: true
         }
     }
 
@@ -230,6 +233,7 @@ Rectangle {
             implicitWidth: 150
             implicitHeight: 30
             radius: theme.radiusMenu
+            antialiasing: true          // 同上：不开启时 GPU 渲染的圆角出现黑点
             color: !mi.enabled   ? theme.disabledBg :
                    mi.highlighted ? theme.primary :
                    mi.hovered     ? theme.primaryHover : theme.surface
@@ -242,6 +246,56 @@ Rectangle {
             horizontalAlignment: Text.AlignLeft
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
+        }
+    }
+
+    /// 勾选型菜单项（2026-12-10 视图菜单新增）
+    /// 不用 QML 原生 checkable —— 它会自增 toggle checked，与 C++ 属性绑定冲突
+    /// （通信菜单曾踩此坑，见其"文本前缀"注释）。改为自绘勾选框 + isChecked 绑定属性。
+    component StyledCheckMenuItem: MenuItem {
+        id: cmi
+        property bool isChecked: false
+        leftPadding: 12
+        rightPadding: 12
+        topPadding: 6
+        bottomPadding: 6
+        font.pixelSize: 12
+        background: Rectangle {
+            implicitWidth: 150
+            implicitHeight: 30
+            radius: theme.radiusMenu
+            antialiasing: true
+            color: !cmi.enabled   ? theme.disabledBg :
+                   cmi.highlighted ? theme.primary :
+                   cmi.hovered     ? theme.primaryHover : theme.surface
+        }
+        contentItem: Row {
+            spacing: 8
+            Rectangle {
+                width: 14; height: 14
+                anchors.verticalCenter: parent.verticalCenter
+                color: cmi.isChecked ? theme.primary : theme.surface
+                border.color: theme.borderStrong
+                border.width: 1
+                radius: 2
+                antialiasing: true
+                Text {
+                    text: "✓"
+                    visible: cmi.isChecked
+                    anchors.centerIn: parent
+                    color: theme.textOnDark
+                    font.pixelSize: 11
+                    font.bold: true
+                }
+            }
+            Text {
+                text: cmi.text
+                font: cmi.font
+                color: !cmi.enabled    ? theme.textFaint :
+                       cmi.highlighted  ? theme.textOnDark : theme.text
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
         }
     }
 
@@ -312,30 +366,67 @@ Rectangle {
         spacing: 0
 
         /// 标题栏（单击切换 Tab，双击收起/展开面板）
-        Row {
+        /// 2026-11-23：本行由 Row 改为 Item，右端承载「帮助 ▾」。
+        /// 帮助是全局功能，故与 Tab 同级、常驻本行最右端；若放进 Tab1 的按钮行，
+        /// 切到「教学实验」后即不可见（学生做实验主要在那一页）。
+        /// 不把它做成第三个 TitleButton —— 页签会切页面，而帮助是菜单。
+        Item {
             id: titleBar
             width: parent.width
-            spacing: 6
+            height: theme.hStandard
 
-            TitleButton {
-                title: qsTr("自由任务")
-                active: root.tabBarCurrent == 0
-                onClicked: {
-                    // 单击只切 Tab；折叠/展开交给双击
-                    // 若单击也展开，双击会先展开再折叠、互相抵消，表现为双击折叠失效
-                    root.tabBarCurrent = 0;
+            /// 两个 Tab 按钮原样保留：单击切 Tab、双击折叠，逻辑一字未动
+            Row {
+                id: titleTabs
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 6
+
+                TitleButton {
+                    title: qsTr("自由任务")
+                    active: root.tabBarCurrent == 0
+                    onClicked: {
+                        // 单击只切 Tab；折叠/展开交给双击
+                        // 若单击也展开，双击会先展开再折叠、互相抵消，表现为双击折叠失效
+                        root.tabBarCurrent = 0;
+                    }
+                    onDoubleClicked: root.toggleCollapsed()
                 }
-                onDoubleClicked: root.toggleCollapsed()
+                TitleButton {
+                    title: qsTr("教学实验")
+                    active: root.tabBarCurrent == 1
+                    onClicked: {
+                        // 单击只切 Tab；折叠/展开交给双击
+                        // 若单击也展开，双击会先展开再折叠、互相抵消，表现为双击折叠失效
+                        root.tabBarCurrent = 1;
+                    }
+                    onDoubleClicked: root.toggleCollapsed()
+                }
             }
-            TitleButton {
-                title: qsTr("教学实验")
-                active: root.tabBarCurrent == 1
-                onClicked: {
-                    // 单击只切 Tab；折叠/展开交给双击
-                    // 若单击也展开，双击会先展开再折叠、互相抵消，表现为双击折叠失效
-                    root.tabBarCurrent = 1;
+
+            /// 帮助入口（2026-11-23 新增）：与 Tab 同层、靠右
+            CustomButton {
+                id: helpBtn
+                text: qsTr("帮助 ▾")
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                onClicked: helpMenu.popup()
+            }
+
+            /// 「帮助」下拉：版本信息 / 使用说明
+            StyledMenu {
+                id: helpMenu
+                /// 菜单挂在窗口最右侧，若从按钮左边缘向右展开会超出右边界被裁切
+                /// （与 commMenu 同样的处理：左移留出余地）
+                x: -96
+                StyledMenuItem {
+                    text: qsTr("版本信息…")
+                    onTriggered: { helpMenu.close(); MenuPluginKeship.OnBtn_About(); }
                 }
-                onDoubleClicked: root.toggleCollapsed()
+                StyledMenuItem {
+                    text: qsTr("使用说明")
+                    onTriggered: { helpMenu.close(); MenuPluginKeship.OnBtn_Help(); }
+                }
             }
         }
 
@@ -397,6 +488,13 @@ Rectangle {
                                 text: qsTr("视图 ▾")
                                 onClicked: { viewMenu.popup() }
                             }
+                            /// 外部通信（UDP 网关）入口 —— 2026-11-20 新增。
+                            /// 注意：菜单本体写在下方 StyledMenu，这里是唯一的触发按钮，
+                            /// 漏了它就等于菜单不存在（本轮就是这么漏过一次）。
+                            CustomButton {
+                                text: qsTr("通信 ▾")
+                                onClicked: { commMenu.popup() }
+                            }
                         }
                     }
 
@@ -410,7 +508,7 @@ Rectangle {
                         StyledMenuItem { text: "载入模型（stl\\dae等）"
                             onTriggered: { loadMenu.close(); MenuPluginKeship.OnBtn_LoadRawModel(); } }
                         StyledMenuItem { text: "生成数学船型"
-                            onTriggered: { loadMenu.close(); MenuPluginKeship.OnBtn_NewMathHull(); } }
+                            onTriggered: { loadMenu.close(); MenuPluginKeship.OnBtn_NewMathHull(""); } }
                         StyledMenuItem { text: "生成圆柱体"
                             onTriggered: { loadMenu.close(); MenuPluginKeship.OnBtn_CylinderBuoyancyTest(); } }
                         StyledSeparator {}
@@ -421,18 +519,96 @@ Rectangle {
                             onTriggered: { loadMenu.close(); MenuPluginKeship.OnBtn_AddWaterArea(); } }
                     }
 
-                    /// "视图"下拉：传感器结构模型（内置 glb）在 3D 场景中的显示开关
-                    /// 2026-10-30 新增 —— 结构模型挡船体时一键隐藏；开关靠重建模型生效
+                    /// "视图"下拉（2026-12-10 改为勾选形式）
+                    /// ① 结构模型（传感器+设备装饰）显示开关
+                    /// ② 原点 NED 三色轴显示开关
+                    /// ③ 回到初始视角按钮
                     StyledMenu {
                         id: viewMenu
-                        StyledMenuItem {
-                            text: MenuPluginKeship.structVisualVisible
-                                  ? qsTr("隐藏结构模型")
-                                  : qsTr("显示结构模型")
+                        StyledCheckMenuItem {
+                            text: qsTr("结构模型")
+                            isChecked: MenuPluginKeship.structVisualVisible
                             onTriggered: {
                                 viewMenu.close();
                                 MenuPluginKeship.OnToggleStructVisual();
                             }
+                        }
+                        StyledCheckMenuItem {
+                            text: qsTr("原点坐标轴")
+                            isChecked: MenuPluginKeship.axesVisible
+                            onTriggered: {
+                                viewMenu.close();
+                                MenuPluginKeship.OnToggleAxesVisible(!MenuPluginKeship.axesVisible);
+                            }
+                        }
+                        StyledSeparator {}
+                        StyledMenuItem {
+                            text: qsTr("回到初始视角")
+                            onTriggered: {
+                                viewMenu.close();
+                                MenuPluginKeship.OnResetView();
+                            }
+                        }
+                    }
+
+                    /// "外部通信"下拉：UDP 网关开关（2026-11-20 新增）
+                    /// 网关是独立子进程（launch/keship_net_bridge），默认不启动；
+                    /// 关闭 KeShip 时随 QProcess 析构自动终止，无需额外清理。
+                    /// 勾选态用文本前缀表示 —— 不用 checkable，避免与属性绑定冲突。
+                    StyledMenu {
+                        id: commMenu
+                        /// 该菜单挂在最右侧按钮下方，若从按钮左边缘向右展开会超出窗口右边界
+                        /// 被裁切（2026-11-22 截图确认）。左移使其右侧留出余地。
+                        x: -96
+                        StyledMenuItem {
+                            text: MenuPluginKeship.gatewayRunning
+                                  ? qsTr("停止网关")
+                                  : qsTr("启动网关")
+                            onTriggered: {
+                                commMenu.close();
+                                MenuPluginKeship.OnBtn_ToggleGateway();
+                            }
+                        }
+                        /// v2：不再有「广播/单播」选择 —— 遥测固定走 UDP 单播（按订阅分发），
+                        /// 控制与查询固定走 TCP；announce 广播由网关默认开启。
+                        StyledSeparator {}
+                        StyledMenuItem {
+                            text: MenuPluginKeship.gatewayRunning
+                                  ? qsTr("运行中 · %1 个客户端")
+                                        .arg(MenuPluginKeship.gatewayClients)
+                                  : qsTr("已停止")
+                            enabled: false
+                        }
+                        StyledMenuItem {
+                            /// 本机与跨机分两行写：代码示例默认连 127.0.0.1，
+                            /// 若菜单只显示局域网 IP，学生会以为本机也得填它（2026-11-22 张老师指出）。
+                            text: MenuPluginKeship.gatewayRunning
+                                  ? qsTr("本机 127.0.0.1:%1").arg(MenuPluginKeship.gatewayPort)
+                                  : qsTr("端口 9900")
+                            enabled: false
+                        }
+                        StyledMenuItem {
+                            text: MenuPluginKeship.gatewayRunning
+                                  ? qsTr("跨机 %1").arg(MenuPluginKeship.gatewayConnectAddr || "—")
+                                  : qsTr("　（启动后显示）")
+                            enabled: false
+                        }
+                        StyledMenuItem {
+                            /// 用全角空格做视觉缩进；写成「收数据/发指令」而非「接收/发送」，
+                            /// 从客户端视角描述，学生才知道自己该做什么。
+                            text: qsTr("　收数据用 UDP")
+                            enabled: false
+                        }
+                        StyledMenuItem {
+                            text: qsTr("　发指令用 TCP")
+                            enabled: false
+                        }
+                        StyledMenuItem {
+                            /// 「发现用」是给学生的限定词：说明它不是连接地址。
+                            /// 菜单不放长解释，详细用法见 doc/SL-11/接口设计_v2.md。
+                            text: qsTr("广播 %1（发现用）")
+                                  .arg(MenuPluginKeship.gatewayBroadcastAddr || "—")
+                            enabled: false
                         }
                     }
 
@@ -496,6 +672,9 @@ Rectangle {
                     property var treeExpanded: ({})
                     property string treeFilter: ""
                     property var treeRows: buildRows()
+                    // 2026-12-10：搜索真实命中项数（不含为显示层级而保留的组行），
+                    // 由 buildRows() 过滤时同轮统计，避免命中提示误报"3 项"实则 1 项。
+                    property int treeHitCount: 0
 
                     function buildRows() {
                         // ★ 绑定依赖收集铁律：函数内访问的全部响应式属性必须**无条件地**
@@ -547,6 +726,7 @@ Rectangle {
                         }
                         // 折叠判定 + 过滤（搜索模式下不折叠遮蔽，全部显示）
                         var out = []
+                        var hitCount = 0
                         for (i = 0; i < base.length; ++i) {
                             r = base[i]
                             if (f.length && !kept[i]) continue
@@ -573,6 +753,9 @@ Rectangle {
                                     if (ex[r.chain + "/sub"] === false) continue
                                 }
                             }
+                            // 真实命中数：搜索时只数实体行（model/water/sub），
+                            // 不数为显示层级保留的 group 行——否则"命中 3 项"实为 1 个模型。
+                            if (f.length && r.kind !== "group") hitCount++
                             // 输出纯 JS 对象（显式拷贝字段 + 预计算 label），
                             // 避免 QVariantMap 桥接对象动态属性在 model 传递中丢失
                             // 折叠箭头由 delegate 绘制，组行 label 不再拼 +/- 前缀
@@ -583,6 +766,10 @@ Rectangle {
                                        isStatic: r.isStatic, mathHull: r.mathHull,
                                        label: label })
                         }
+                        // ★ 必须显式限定：JS 函数内裸名赋值会被当成局部变量/全局写入，
+                        //   不写到 GroupBox 属性上（与 treeFilter 那次"落全局"同类坑），
+                        //   还会让组件作用域里的裸名解析失败 ⇒ searchHint 报 ReferenceError。
+                        tab1ModelBox.treeHitCount = hitCount
                         return out
                     }
 
@@ -597,13 +784,22 @@ Rectangle {
                         // 2026-09-18 修复"输入文本显示不全"：原写死 height: 30 与 TextField
                         // 内建上下 padding 叠加，文字被顶到上沿、下半截发虚。
                         // 改用 implicitHeight 由内容推导，并显式声明垂直居中。
-                        implicitHeight: theme.hStandard
+                        height: theme.hStandard
+                        implicitHeight: height
+                        // ★ 2026-12-10 张老师实拍纠正：被切的是**上半截**（不是下半截）。
+                        // 根因：Material 样式 TextField 默认 topPadding 很大（为浮动 label 预留），
+                        // 32px 框高下把文字推到框下方 ⇒ 顶部被框边界裁掉。
+                        // 必须显式覆盖内边距（verticalAlignment 无法抵消 padding）。
+                        topPadding: 2
+                        bottomPadding: 2
+                        leftPadding: 8
+                        rightPadding: 8
                         verticalAlignment: TextInput.AlignVCenter
                         placeholderText: qsTr("搜索模型 / 水域 / 子世界")
-                        font.pixelSize: theme.fontSmall
+                        font.pixelSize: theme.fontBody
                         // 搜索实际由 QML 侧完成（treeFilter → buildRows() 过滤），
                         // 原调用的 OnSearchModel 只是 C++ 侧一个打印空壳，误导性，已移除。
-                        onTextEdited: treeFilter = searchField.text
+                        onTextEdited: tab1ModelBox.treeFilter = searchField.text
                     }
 
                     // 搜索命中数：放在搜索框**正下方**的独立信息行。
@@ -618,8 +814,10 @@ Rectangle {
                         anchors.rightMargin: 8
                         height: searchField.text.length > 0 ? 14 : 0
                         visible: height > 0
+                        // 2026-12-10：改用 treeHitCount（真实命中实体数），
+                        // 原先 modelListView.count 含为显示层级保留的 group 行 → 虚报（1 项显示 3 项）。
                         text: searchField.text.length > 0
-                              ? qsTr("命中 %1 项").arg(modelListView.count) : ""
+                              ? qsTr("命中 %1 项").arg(tab1ModelBox.treeHitCount) : ""
                         font.pixelSize: theme.fontTiny
                         color: theme.textDim
                     }
@@ -1058,7 +1256,7 @@ Rectangle {
                                 } else if (expId === "MS-01") {
                                     MenuPluginKeship.OnBtn_MS01_TurningCircle();
                                 } else if (expId === "HS-01") {
-                                    MenuPluginKeship.OnBtn_NewMathHull();
+                                    MenuPluginKeship.OnBtn_NewMathHull("HS-01 型线图与静水力曲线");
                                 } else if (expId === "SD-05") {
                                     MenuPluginKeship.OnBtn_InertiaCalculator();
     } else if (expId === "SD-06") {

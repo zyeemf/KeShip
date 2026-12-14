@@ -33,12 +33,15 @@
         <scene>scene</scene>
         <ambient_light>0.3 0.2 0.1</ambient_light>
         <background_color>0.9 0.6 0.3</background_color>
-        <!-- ★ 2026-09-23 默认视角：正北方向、视线正对原点（张老师要求）。
+        <!-- ★ 默认视角（2026-12-09 实测定稿）：距原点 15 m，正北方向略俯视。
              格式 x y z roll pitch yaw。
-             本项目方向约定为 NED（+X = 北）⇒ 相机置于 −X（南侧）100 m、高 30 m，
-             朝向 +X（北，yaw = 0）；pitch = −atan(30/100) ≈ −0.2915 rad 使视线穿过原点。
-             改前为 (-100 0 30 0 0 0)：位置相同但 pitch=0（水平），视线在 z=30 高度不经过原点。 -->
-        <camera_pose>-100 0 30 0 -0.2915 0</camera_pose>
+             本项目方向约定为 NED（+X = 北）⇒ 相机置于 −X（南侧）≈14.87 m、高 2 m，
+             朝向 +X（北，yaw = 0）；√(14.87²+2²)=15.00 m。
+             ★★ gz-gui 8 的 pitch 符号与几何直觉**相反**：实测 pitch=+0.13 才有地平线在上
+                1/3、水面占 2/3、三色轴可见；负值（如旧值 −0.2915）会仰视天空。
+                2026-12-09 用 7 组隔离实验（pitch −0.2915/−0.12/0/+0.05/+0.13 等）截图比对确认。
+                旧值 (-100 0 30 …) 距 104 m 看不到原点；中间值 (-14.37 0 4.31 0 -0.2915 0) 仰视天空。 -->
+        <camera_pose>-14.87 0 2.0 0 0.13 0</camera_pose>
         <camera_clip>
           <near>0.25</near>
           <far>10000</far>
@@ -118,6 +121,19 @@
         <topic_world_path>/keship/plugin/world_path</topic_world_path>
       </plugin>
 
+      <!-- ViewAngle 插件（2026-12-10）：提供 /gui/camera/pose 订阅，供「回到初始视角」使用。
+           设为 5x5、无标题栏，实测不在界面显示可见面板；仅作为相机姿态入口。 -->
+      <plugin filename="ViewAngle" name="View Angle">
+        <gz-gui>
+          <title>View Angle</title>
+          <property key="state" type="string">floating</property>
+          <property key="showTitleBar" type="bool">false</property>
+          <property key="resizable" type="bool">false</property>
+          <property key="width" type="double">5</property>
+          <property key="height" type="double">5</property>
+        </gz-gui>
+      </plugin>
+
     </gui>
 
     <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics">
@@ -186,6 +202,64 @@
     </spherical_coordinates>
 
     <!-- Waves 模型由水域勾选框通过 EntityFactory 统一管理 -->
+
+    <!-- ★ 坐标系指示器（NED 命名 + Gazebo Z_UP 物理，2026-12-09 张老师确认方案 A 折中）
+         方向约定：+X = 北(N)、+Y = 东(E)、+Z = 天(Up)、−Z = 地心(Down)。
+         ⚠ 项目方向参数按 NED 命名（0° = +X 北），但物理世界是 Gazebo Z_UP（重力 −Z），
+           故 Z 轴向上标"天"、向下标"地心"；两向都画，避免与物理量符号相反而误导。
+         静态、无碰撞、不参与物理；仅视觉参照。轴长 2 m、半径 0.03 m。 -->
+    <model name="keship_ned_axes">
+      <static>true</static>
+      <pose>0 0 0.4 0 0 0</pose>
+      <link name="axis_x_north">
+        <visual name="axis_x_north_v">
+          <geometry>
+            <box><size>2 0.06 0.06</size></box>
+          </geometry>
+          <pose>1 0 0 0 0 0</pose>
+          <material>
+            <ambient>1 0 0 1</ambient><diffuse>1 0 0 1</diffuse>
+            <specular>0.3 0.3 0.3 1</specular>
+          </material>
+        </visual>
+      </link>
+      <link name="axis_y_east">
+        <visual name="axis_y_east_v">
+          <geometry>
+            <box><size>0.06 2 0.06</size></box>
+          </geometry>
+          <pose>0 1 0 0 0 0</pose>
+          <material>
+            <ambient>0 0.8 0 1</ambient><diffuse>0 0.8 0 1</diffuse>
+            <specular>0.3 0.3 0.3 1</specular>
+          </material>
+        </visual>
+      </link>
+      <link name="axis_z_up">
+        <visual name="axis_z_up_v">
+          <geometry>
+            <box><size>0.06 0.06 2</size></box>
+          </geometry>
+          <pose>0 0 1 0 0 0</pose>
+          <material>
+            <ambient>0.2 0.4 1 1</ambient><diffuse>0.2 0.4 1 1</diffuse>
+            <specular>0.3 0.3 0.3 1</specular>
+          </material>
+        </visual>
+      </link>
+      <link name="axis_z_down">
+        <visual name="axis_z_down_v">
+          <geometry>
+            <box><size>0.06 0.06 1</size></box>
+          </geometry>
+          <pose>0 0 -0.5 0 0 0</pose>
+          <material>
+            <ambient>1 0.6 0 1</ambient><diffuse>1 0.6 0 1</diffuse>
+            <specular>0.3 0.3 0.3 1</specular>
+          </material>
+        </visual>
+      </link>
+    </model>
 
     <!-- <include>
       <name>keship_03</name>

@@ -501,6 +501,40 @@ int main(int argc, char *argv[])
         QMetaObject::invokeMethod(sf, "textEdited");   // 触发 onTextEdited → treeFilter
         QCoreApplication::processEvents();
 
+        /// 2026-12-10 诊断：直接读输入链路写入后的 treeFilter 值。
+        /// 修复前（非限定 `treeFilter = ...`）写入落到全局 ⇒ 此处为空；
+        /// 修复后（`tab1ModelBox.treeFilter = ...`）此处应为 kw。
+        {
+            QObject *diagBox = nullptr;
+            for (QObject *o : Walker::collect(root))
+                if (o->property("treeFilter").isValid()) { diagBox = o; break; }
+            qDebug() << "[搜索] ★输入链路 treeFilter 实际值 ="
+                     << (diagBox ? diagBox->property("treeFilter").toString() : QString("<未找到>"))
+                     << "（期望 = \"" << kw << "\"；空 = onTextEdited 写入失败/落全局）";
+        }
+
+        /// 2026-12-10 二轮诊断（张老师截图：字形下半截裁切 + 命中提示消失）：
+        /// dump 搜索框 / 命中 Label / treeHitCount 的运行时属性，定位是布局挤压还是绑定失效。
+        {
+            qDebug() << "[搜索] ★searchField height=" << sf->property("height").toInt()
+                     << " implicitHeight=" << sf->property("implicitHeight").toInt()
+                     << " font.pixelSize=" << sf->property("font").value<QFont>().pixelSize();
+            QObject *hitBox = nullptr;
+            for (QObject *o : Walker::collect(root))
+                if (o->property("treeHitCount").isValid()) { hitBox = o; break; }
+            qDebug() << "[搜索] ★treeHitCount ="
+                     << (hitBox ? hitBox->property("treeHitCount").toString() : QString("<未找到属性>"));
+            for (QObject *o : Walker::collect(root)) {
+                const QString t = o->property("text").toString();
+                if (t.contains(QString::fromUtf8("命中"))) {
+                    qDebug() << "[搜索] ★命中Label text=\"" << t << "\""
+                             << " height=" << o->property("height").toInt()
+                             << " visible=" << o->property("visible").toBool()
+                             << " y=" << o->property("y").toInt();
+                }
+            }
+        }
+
         // 分叉测试 A：直接设 treeFilter（绕过搜索框），判定「treeFilter → treeRows」
         // 绑定是否重估 —— 若 A 失败则绑定断链；若 A 成功而上面失败则输入链路有问题
         QObject *box = nullptr;

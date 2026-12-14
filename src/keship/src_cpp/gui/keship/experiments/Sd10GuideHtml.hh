@@ -38,8 +38,8 @@ border-radius:10px;text-align:center;overflow-x:auto}
 .fig svg{width:100%;height:auto;max-width:100%}
 mjx-container{display:inline-block;margin:0}
 .fig{margin:20px 0;padding:16px;background:#f8fafc;border:1px solid #e3e8ef;
-border-radius:10px;text-align:center}
-figcaption{font-size:12px;color:#5b6472;margin-top:8px}
+border-radius:10px;text-align:center;display:block}
+figcaption,.figcap{display:block;font-size:12px;color:#5b6472;margin-top:8px;text-align:center}
 hr{border:none;border-top:1px solid #e3e8ef;margin:28px 0}
 ul,ol{padding-left:22px}li{margin:4px 0}
 li>ul{margin:6px 0}li>blockquote{margin:8px 0;font-size:14px}
@@ -68,7 +68,7 @@ padding:9px 14px;border-radius:8px;font-size:13px;margin:14px 0}
 <h3 id="sec_3">2.1 知识点</h3>
 <p>Wigley 船型；型值表（offset table）；站位与水线；半宽函数；梯形积分求排水体积； 坐标系约定（x 艏向、z 向上、水线 z=0、龙骨 z=−D）；离散误差与收敛。</p>
 <h3 id="sec_4">2.2 核心公式</h3>
-<figure class="fig"><img src="keship://sd10/0001" /><figcaption>坐标系与半宽函数：水线 z=0、龙骨 z=−D；ξ=2x/L−1，ζ=−z/D</figcaption></figure>
+<div class="fig"><img src="keship://sd10/0001" /><div class="figcap">坐标系与半宽函数：水线 z=0、龙骨 z=−D；ξ=2x/L−1，ζ=−z/D</div></div>
 <p><strong>① 半宽函数</strong>（一般形式）：</p>
 <p><div class="formula"><img src="keship://sd10/0002" /></div></p>
 <p>其中 <img src="keship://sd10/0003" />（艏向）、<img src="keship://sd10/0004" />（水线 0、龙骨 −D）， 所以 <img src="keship://sd10/0005" />（−1 艉端 → +1 艏端）、<img src="keship://sd10/0006" />（0 水线 → 1 龙骨）。</p>
@@ -78,7 +78,7 @@ padding:9px 14px;border-radius:8px;font-size:13px;margin:14px 0}
 <p><div class="formula"><img src="keship://sd10/0016" /></div></p>
 <p>代回一般式，就是你在 §3.2 要实现的半宽公式：<img src="keship://sd10/0017" />。</p>
 <p><strong>①&#x27; 六个船型族</strong> —— 换族只换 <img src="keship://sd10/0018" /> 与 <img src="keship://sd10/0019" />，一般式与主尺度都不变：</p>
-<figure class="fig"><img src="keship://sd10/0020" /><figcaption>四种横剖面形状 S(ζ) 对比（x=0 处，W=1）</figcaption></figure>
+<div class="fig"><img src="keship://sd10/0020" /><div class="figcap">四种横剖面形状 S(ζ) 对比（x=0 处，W=1）</div></div>
 <table><thead><tr><th>族</th><th>水线面 <img src="keship://sd10/0021" /></th><th>横剖面 <img src="keship://sd10/0022" /></th><th>全船体积（L6/B1.5/D1，平台实算）</th><th>相对 4.0000</th></tr></thead><tbody><tr><td>Wigley 经典</td><td><img src="keship://sd10/0023" /></td><td><img src="keship://sd10/0024" /></td><td>3.9969</td><td>−0.08%</td></tr><tr><td>Wigley 平底</td><td><img src="keship://sd10/0025" /></td><td><img src="keship://sd10/0026" /></td><td>4.4955</td><td><strong>+12.4%</strong></td></tr><tr><td>Wigley 尖底</td><td><img src="keship://sd10/0027" /></td><td><img src="keship://sd10/0028" /></td><td>2.9981</td><td><strong>−25.0%</strong></td></tr><tr><td>Wigley 瘦削</td><td><img src="keship://sd10/0029" /></td><td><img src="keship://sd10/0030" /></td><td>3.2712</td><td><strong>−18.2%</strong></td></tr><tr><td>Lewis U 形</td><td><img src="keship://sd10/0031" /></td><td><img src="keship://sd10/0032" /></td><td>4.7025</td><td><strong>+17.6%</strong></td></tr><tr><td>Lewis V 形</td><td><img src="keship://sd10/0033" /></td><td><img src="keship://sd10/0034" /></td><td>2.9981</td><td><strong>−25.0%</strong></td></tr></tbody></table>
 <blockquote>⚠ <strong>体积校验 V6 是按你选的族对拍的</strong>：只有经典族的解析体积恰为 <img src="keship://sd10/0035" />，其余五族差 <strong>±12~25%</strong>。<br>本表是平台实算的<strong>参考数据，不作合格线</strong>；经典族那格 3.9969 是数值积分结果，比解析值小 0.08%。<br>若你实现的是平底族、却在「参考船型族」里选了经典族，<strong>代码正确也会被判&quot;体积偏差过大&quot;</strong>。<br>平台内点「船型说明…」可随时查看这张表。<br><br><strong>本实验固定用 Wigley 经典</strong>（§3.1 第 6 步「不要改」）；<br>上表是让你看懂 V6 在对拍什么、以及供思考题用，<strong>不是让你去换族</strong>。</blockquote>
 <p><strong>② 排水体积</strong>（对型值表积分，<strong>从龙骨往上量到水线</strong>）：</p>
@@ -94,7 +94,7 @@ padding:9px 14px;border-radius:8px;font-size:13px;margin:14px 0}
 <p><div class="formula"><img src="keship://sd10/0051" /></div></p>
 <blockquote>两种等价写法：① 从龙骨往上积 <img src="keship://sd10/0052" />；<br>② 用「全船体积 − 水线以上那部分」<img src="keship://sd10/0053" />。<br>两者恒等，任选其一都不会错。</blockquote>
 <p><strong>⑤ 设计吃水的解析解</strong>（本实验 <img src="keship://sd10/0054" />；§3.4 判据 ② 的基准由此推出）：</p>
-<figure class="fig"><img src="keship://sd10/0055" /><figcaption>阿基米德原理定吃水：浸没体积 = (ρ/ρw)·全船体积</figcaption></figure>
+<div class="fig"><img src="keship://sd10/0055" /><div class="figcap">阿基米德原理定吃水：浸没体积 = (ρ/ρw)·全船体积</div></div>
 <p>把 ② 的积分限取成从龙骨 −D 到 <img src="keship://sd10/0056" />。令 <img src="keship://sd10/0057" />（吃水线处的 <img src="keship://sd10/0058" />），沿 <img src="keship://sd10/0059" /> 积分得</p>
 <p><div class="formula"><img src="keship://sd10/0060" /></div></p>
 <p>代入 ④ 的 <img src="keship://sd10/0061" />， 两边约去 <img src="keship://sd10/0062" />：</p>
@@ -104,9 +104,9 @@ padding:9px 14px;border-radius:8px;font-size:13px;margin:14px 0}
 <blockquote><strong>这个数你自己解三次方程就能得到</strong>，不必用平台显示值。<br>§3.4 判据 ② 的 1% 容差来自数值离散误差（梯形积分误差阶 <img src="keship://sd10/0067" />，本题 21×11 网格约 0.5%）。</blockquote>
 <hr>
 <h2 id="sec_5">三、实验步骤</h2>
-<figure class="fig"><img src="keship://sd10/0068" /><figcaption>SD-10 实验主流程</figcaption></figure>
+<div class="fig"><img src="keship://sd10/0068" /><div class="figcap">SD-10 实验主流程</div></div>
 <h3 id="sec_6">3.1 准备</h3>
-<ul><li>打开 SD-10 对话框，在「主尺度与网格」区确认 <code>L=6.0 m, B=1.5 m, D=1.0 m, ρ=500 kg/m³</code> （「船长 L：」「型宽 B：」「型深 D：」「船体密度 rho：」四个输入框<strong>可编辑</strong>；思考题 2 改 ρ 就在这里）；</li><li><strong>「按资料坐标输入（归一化，z 向下）」保持不勾（默认）</strong>。 本实验的输入是<strong>你写的 C 程序打印出来的 <code>x,z,halfBreadth</code>（单位 m）</strong>， 直接就是 §2.2 的 <img src="keship://sd10/0069" />、<img src="keship://sd10/0070" /> —— <strong>不需要任何坐标换算</strong>。 这个勾选框只在&quot;手头有一张教材上的型值表、想直接抄进去&quot;时才用，<strong>本实验用不到</strong>。<blockquote>⚠ <strong>误勾了怎么办</strong>：平台会把你程序的输出当成归一化资料坐标，换算成 x = 3~21 m、z = 0~1，<br>V1 / V4 立即报错。处理：<strong>取消勾选 → 重新点「运行代码」</strong>即可，代码一个字都不用改。<br>两套坐标的完整对照见文末<strong>附录 A（选读）</strong>。</blockquote></li><li><strong>本实验是「写程序」，不是「填表格」</strong>：左侧「学生代码」编辑器里，平台只给了主尺度常量、 变量声明和注释里的一条 <code>printf</code> 示例，<strong>循环、坐标换算、半宽公式、输出都要你自己写</strong>（§3.2）； 右侧「型值表与校验」的表格是<strong>只读</strong>的，显示的是程序输出经解析后的结果，<strong>不能逐格填写</strong>。 §七 交付物里的 <code>extra.halfBreadths[][]</code> 同样是程序生成的结果，不是要你手填的数。</li><li>网格取 <code>Nx=20, Nz=10</code>：在界面「站位数 Nx：」「水线数 Nz：」两个输入框设定， 这两个值会<strong>自动写进代码模板的 <code>int Nx = 20, Nz = 10;</code> 常量</strong>，供你的循环使用。 改界面框时：若你还没改过代码，模板常量<strong>立即同步</strong>；若已经写了代码，模板不会被覆盖， <strong>请把代码里的 Nx/Nz 手动改成同一个值</strong>。若选择点「重置模板」，注意它会 <strong>清空你已写的整段代码</strong>，要从头重写（不是只改网格那一行）。 平台校验时会比对程序输出的点数：<strong>界面值与代码常量必须一致</strong>， 不一致会明确报「网格不一致」，不会静默按某一套算。 平台要求 <code>Nx≥20, Nz≥10</code>，理由见 §五；</li><li><strong>语言默认 C</strong>（「语言：」单选；切到 Python 会重置模板，两者结果应当<strong>完全一致</strong>）；</li><li>「参考船型族」选 <strong>Wigley 经典</strong>（本实验默认，不要改；改了会让 V6 对拍错族）。 点「船型说明…」可看六族公式与体积对照； 点「<strong>实验指导书…</strong>」可在 KeShip 内打开本指导书全文（含附录 A/B/C）， 不用去平台外找文件。</li></ul>
+<ul><li>打开 SD-10 对话框，在「主尺度与网格」区确认 <code>L=6.0 m, B=1.5 m, D=1.0 m, ρ=500 kg/m³</code> （「船长 L：」「型宽 B：」「型深 D：」「船体密度 rho：」四个输入框<strong>可编辑</strong>；思考题 2 改 ρ 就在这里）；</li><li><strong>「按资料坐标输入（归一化，z 向下）」保持不勾（默认）</strong>。 本实验的输入是<strong>你写的 C 程序打印出来的 <code>x,z,halfBreadth</code>（单位 m）</strong>， 直接就是 §2.2 的 <img src="keship://sd10/0069" />、<img src="keship://sd10/0070" /> —— <strong>不需要任何坐标换算</strong>。 这个勾选框只在&quot;手头有一张教材上的型值表、想直接抄进去&quot;时才用，<strong>本实验用不到</strong>。<blockquote>⚠ <strong>误勾了怎么办</strong>：平台会把你程序的输出当成归一化资料坐标，换算成 x = 3~21 m、z = 0~1，<br>V1 / V4 立即报错。处理：<strong>取消勾选 → 重新点「运行代码」</strong>即可，代码一个字都不用改。<br>两套坐标的完整对照见文末<strong>附录 A（选读）</strong>。</blockquote></li><li><strong>本实验是「写程序」，不是「填表格」</strong>：左侧「学生代码」编辑器里，平台只给了主尺度常量、 变量声明和注释里的一条 <code>printf</code> 示例，<strong>循环、坐标换算、半宽公式、输出都要你自己写</strong>（§3.2）； 右侧「型值表与校验」的表格是<strong>只读</strong>的，显示的是程序输出经解析后的结果，<strong>不能逐格填写</strong>。 §七 交付物里的 <code>extra.halfBreadths[][]</code> 同样是程序生成的结果，不是要你手填的数。</li><li>网格取 <code>Nx=20, Nz=10</code>：在界面「站位数 Nx：」「水线数 Nz：」两个输入框设定， 这两个值会<strong>自动写进代码模板的 <code>int Nx = 20, Nz = 10;</code> 常量</strong>，供你的循环使用。 改界面框时：若你还没改过代码，模板常量<strong>立即同步</strong>；若已经写了代码，模板不会被覆盖， <strong>请把代码里的 Nx/Nz 手动改成同一个值</strong>。若选择点「重置模板」，注意它会 <strong>清空你已写的整段代码</strong>，要从头重写（不是只改网格那一行）。 平台校验时会比对<strong>程序实际打出的点数与界面设定</strong>（代码里的 Nx/Nz 常量决定你打出多少点）： 不一致会明确报「网格不一致」并<strong>停止，V1~V6 一律不执行</strong>，不会静默按某一套算。 注意：即使代码常量与界面一致，循环上界写成 <code>&lt;</code> 也会少打一整站而触发它（见 §3.2 第 3 条）。 平台要求 <code>Nx≥20, Nz≥10</code>，理由见 §五；</li><li><strong>语言默认 C</strong>（「语言：」单选；切到 Python 会重置模板，两者结果应当<strong>完全一致</strong>）；</li><li>「参考船型族」选 <strong>Wigley 经典</strong>（本实验默认，不要改；改了会让 V6 对拍错族）。 点「船型说明…」可看六族公式与体积对照； 点「<strong>实验指导书…</strong>」可在 KeShip 内打开本指导书全文（含附录 A/B/C）， 不用去平台外找文件。</li></ul>
 <h3 id="sec_7">3.2 补全代码</h3>
 <p>模板只给了 <code>L,B,D,Nx,Nz</code> 常量（<strong>Nx/Nz 取自 §3.1 第 4 步的界面网格</strong>）、 <code>double x, z, halfBreadth;</code> 变量声明，以及注释里的一条 <code>printf</code> 示例。 从 <code>// 此处开始补全你的代码</code> 往下， <strong>整段生成型值表的程序由你写</strong>。要同时做到四件事：</p>
 <ul><li><strong>两层循环</strong>覆盖所有型值点：站位 <img src="keship://sd10/0071" />、水线 <img src="keship://sd10/0072" />， 两个上界都要取到（<code>&lt;=</code>），共 <img src="keship://sd10/0073" /> 个点 （界面默认 20/10 时是 231 个）；行序不限。</li><li><strong>坐标换算</strong>：<img src="keship://sd10/0074" />（艉 0 → 艏 <img src="keship://sd10/0075" />）、 <img src="keship://sd10/0076" />（水线 0 → 龙骨 <img src="keship://sd10/0077" />）。<code>L</code>、<code>D</code> 是浮点数， 不要让整数除法把结果截断为 0。</li><li><strong>半宽公式</strong>：按 §2.2 ① 先算 <img src="keship://sd10/0078" />、<img src="keship://sd10/0079" />，再算 <img src="keship://sd10/0080" />，赋给 <code>halfBreadth</code>。只算右舷，值应 <img src="keship://sd10/0081" />。</li><li><strong>输出</strong>：照模板注释里的示例，用 <code>printf(&quot;%.6f,%.6f,%.6f\n&quot;, x, z, halfBreadth)</code> 每行打一个点。</li></ul>
@@ -117,9 +117,10 @@ padding:9px 14px;border-radius:8px;font-size:13px;margin:14px 0}
 只打印右舷（halfBreadth ≥ 0），左舷由平台镜像
 行序不限</code></pre>
 <p>写对的话（界面默认 20/10），程序会打印 <code>(Nx+1)×(Nz+1) = 21×11 = 231</code> 行。</p>
+<blockquote><strong>⚠ 三个最容易卡住的地方（写之前先看清）</strong><br><br>1. <strong>输入只有一种格式</strong>：你要交给平台的就只是程序的 <code>printf</code> 输出 ——<br>每行一个点、3 列 <code>x,z,halfBreadth</code>、逗号分隔，与上面的输出契约完全相同。<br><strong>不要</strong>照右侧「型值表与校验」表格的样子写成「一行一站、若干列」：<br>那张表是平台<strong>解析之后</strong>的只读显示（21 行 × <strong>12 列</strong>：首列是站位 <code>x</code>，<br>其余 11 列是各水线半宽），不是输入格式，也没有「导入表格文件」这一步。<br>写成一行多列会因<strong>列数不是 3 而解析失败</strong>，不是「V1 缺格」。<br>2. <strong>首行长这样</strong>（艉端第一个点；按第 2 步的 <code>z=−D·j/Nz</code>，<code>j=0</code> 时是 <code>−0.0</code>）：<br>首行就是 <code>0.000000,-0.000000,0.000000</code>。<br>第 2 行是 <code>0.000000,-0.100000,0.000000</code>，依次往下；若写成<br><code>0.000000,0.000000,0.000000</code>（正零）也完全合法。共 231 行，行序不限。<br>3. <strong>半宽为 0 的点也是合法点，必须照样打出来</strong>：由 §2.2 ① 的半宽公式可知，<br><strong>艉端站位 <code>x=0</code>、艏端站位 <code>x=L</code></strong>（这两条站位上每条水线都是 0），<br>以及<strong>龙骨水线 <code>z=−D</code></strong>（这条水线上每个站位都是 0）都会得到 0；<br>注意<strong>设计水线 <code>z=0</code> 处舯部半宽最大</strong>（约 0.75 m），不是 0。<br>这些 0 一个都不能省，也不要为了「怕被判缺格」改写成 <code>0.000001</code>；<br>漏一个点就会让输出不足 231 行，平台<strong>先报「网格不一致」并停止</strong>，不会走到 V1。<br>所以循环上界要写 <code>i &lt;= Nx</code>、<code>j &lt;= Nz</code>：<br>写成 <code>&lt;</code> 会少打一整站，平台会先报「<strong>网格不一致</strong>」（界面要 21 站、你的输出只有 20 站）<br>并<strong>直接停止，V1~V6 都不执行</strong> —— 这时看不到 V4「站位未覆盖」。<br>处置：<strong>先数行数</strong>（231 行才对），把上界改成 <code>i &lt;= Nx</code>、<code>j &lt;= Nz</code>；不要去改半宽公式。</blockquote>
 <h3 id="sec_8">3.3 运行与观察</h3>
-<figure class="fig"><img src="keship://sd10/0082" /><figcaption>仿真界面位置示意：顶部工具行、3D 视图左下播放键、右下 World stats 的 sim_time，以及选中船模后的 Position Z（布局为示意，以实际界面为准）</figcaption></figure>
-<ul><li>点左侧「学生代码」区的「<strong>运行代码</strong>」。平台编译并运行你的程序，解析 stdout； 下方只读日志会显示编译/运行输出。</li><li>看右侧「<strong>型值表与校验</strong>」区：<ul><li>上面是<strong>只读表格</strong>（默认 20/10 时为 21 站 × 11 水线、共 231 个点；</li></ul> 网格改了，表格的行列数也跟着变）；<ul><li>报告区显示「<strong>校验通过</strong>」或「<strong>校验未通过（N 条）</strong>」。六项校验的含义与阈值见 §四；</li></ul> 若界面网格与代码里的 Nx/Nz 不一致，这里会先报「网格不一致」并给出期望的点数。<ul><li>若没通过，按 §五 的错误对照表改代码，再点一次「运行代码」。</li></ul></li><li>「<strong>生成可浮船型</strong>」按钮由灰变亮后点击，船出现在 3D 场景中（此时「导出交付物（SD-10）」也变亮）。</li><li><strong>静置约 40 仿真秒</strong>（无阻尼时振荡周期长，等不够久会误判吃水）：<ul><li>用顶部工具行的「<strong>暂停 / 继续</strong>」，或 3D 视图<strong>左下角</strong> Gazebo 原生播放键，让仿真跑起来；</li></ul><ul><li>3D 视图<strong>右下角</strong>的 <code>World stats</code> 面板里 <code>sim_time</code> 是<strong>仿真时钟</strong>，等它走到约 40 s</li></ul> （<strong>不是墙钟 40 秒</strong> —— 仿真速度随机器负载变化，两者不相等）；<ul><li>同时看船是否已基本水平、不再上下振荡。</li></ul></li></ul>
+<div class="fig"><img src="keship://sd10/0082" /><div class="figcap">仿真界面位置示意：顶部工具行、3D 视图左下播放键、右下 World stats 的 sim_time，以及选中船模后的 Position Z（布局为示意，以实际界面为准）</div></div>
+<ul><li>点左侧「学生代码」区的「<strong>运行代码</strong>」。平台编译并运行你的程序，解析 stdout； 下方只读日志会显示编译/运行输出。</li><li>看右侧「<strong>型值表与校验</strong>」区：<ul><li>上面是<strong>只读表格</strong>（默认 20/10 时为 21 站 × 11 水线、共 231 个点；</li></ul> 网格改了，表格的行列数也跟着变）；<ul><li>报告区显示「<strong>校验通过</strong>」或「<strong>校验未通过（N 条）</strong>」。六项校验的含义与阈值见 §四；</li></ul> 但平台<strong>先</strong>比对程序输出的点数与界面设定，<strong>不符就先报「网格不一致」并停止， V1~V6 不执行</strong>（原因可能是循环上界写错，也可能是界面与代码里的 Nx/Nz 不一致，见 §3.2 第 3 条）。<ul><li>若没通过，按 §五 的错误对照表改代码，再点一次「运行代码」。</li></ul></li><li>「<strong>生成可浮船型</strong>」按钮由灰变亮后点击，船出现在 3D 场景中（此时「导出交付物（SD-10）」也变亮）。</li><li><strong>静置约 40 仿真秒</strong>（无阻尼时振荡周期长，等不够久会误判吃水）：<ul><li>用顶部工具行的「<strong>暂停 / 继续</strong>」，或 3D 视图<strong>左下角</strong> Gazebo 原生播放键，让仿真跑起来；</li></ul><ul><li>3D 视图<strong>右下角</strong>的 <code>World stats</code> 面板里 <code>sim_time</code> 是<strong>仿真时钟</strong>，等它走到约 40 s</li></ul> （<strong>不是墙钟 40 秒</strong> —— 仿真速度随机器负载变化，两者不相等）；<ul><li>同时看船是否已基本水平、不再上下振荡。</li></ul></li></ul>
 <h3 id="sec_9">3.4 读数与验收</h3>
 <h4>教学目标验收线</h4>
 <blockquote>三条判据的公式与推导都在本书 §2.2 ②③④⑤，你可以自己复算。</blockquote>
@@ -137,10 +138,11 @@ padding:9px 14px;border-radius:8px;font-size:13px;margin:14px 0}
 <p>点「导出交付物（SD-10）」，得到 <code>sd10_offsets_hull.json</code>，含主尺度、静水力与<strong>完整型值表</strong>。</p>
 <hr>
 <h2 id="sec_11">四、六项校验的含义（平台会逐条指出问题）</h2>
-<table><thead><tr><th>#</th><th>校验</th><th>阈值</th><th>你看到这条说明什么</th></tr></thead><tbody><tr><td>V1</td><td>网格完整</td><td>每站 × 每水线都有点</td><td>循环漏了一层，或某站少打了一个水线</td></tr><tr><td>V2</td><td>无重复点</td><td>0 个</td><td>同一 <code>(x,z)</code> 被打印了两次</td></tr><tr><td>V3</td><td>半宽 ∈ [0, B/2]</td><td>硬边界</td><td>负值 → 打了左舷；超 B/2 → <strong>漏了 /2</strong></td></tr><tr><td>V4</td><td>覆盖 [0,L] 与 [−D,0]</td><td>端点必须在</td><td>循环写成了 <code>i &lt; Nx</code>（少了最后一站）</td></tr><tr><td>V5</td><td>端部半宽趋零</td><td>&lt; 1%·B</td><td>ξ 或 ζ 的映射错，艏艉没收敛</td></tr><tr><td>V6</td><td>体积对拍</td><td>&lt; 2%</td><td>公式写错（见 §五 的错误对照表）</td></tr></tbody></table>
+<table><thead><tr><th>#</th><th>校验</th><th>阈值</th><th>你看到这条说明什么</th></tr></thead><tbody><tr><td>V1</td><td>网格完整</td><td>每站 × 每水线都有点</td><td><strong>输出点数已与界面一致</strong>，但 <code>(x,z)</code> 没能一一覆盖每个格子（重复点由 V2 管）；点数不足会先报「网格不一致」并停止，见下方注</td></tr><tr><td>V2</td><td>无重复点</td><td>0 个</td><td>同一 <code>(x,z)</code> 被打印了两次</td></tr><tr><td>V3</td><td>半宽 ∈ [0, B/2]</td><td>硬边界</td><td>负值 → 打了左舷；超 B/2 → <strong>漏了 /2</strong></td></tr><tr><td>V4</td><td>覆盖 [0,L] 与 [−D,0]</td><td>端点必须在</td><td><strong>点数已与界面一致</strong>，但端点坐标没落在 <code>x=0/L</code> 或 <code>z=−D/0</code> 上；<strong>点数不符会先报「网格不一致」，V4 不执行</strong></td></tr><tr><td>V5</td><td>端部半宽趋零</td><td>&lt; 1%·B</td><td>ξ 或 ζ 的映射错，艏艉没收敛</td></tr><tr><td>V6</td><td>体积对拍</td><td>&lt; 2%</td><td>公式写错（见 §五 的错误对照表）</td></tr></tbody></table>
+<blockquote><strong>注（先比对网格点数，再跑六项校验）</strong>：平台在跑 V1~V6 之前，先比对程序输出的<br>站数 × 水线数与界面「站位数 Nx / 水线数 Nz」设定（默认 Nx=20 / Nz=10，对应 21 站 × 11 水线 = 231 点）。<br><strong>点数不一致就报「网格不一致」并停止，V1~V6 一律不执行。</strong><br>因此默认 20/10 下把循环写成 <code>i &lt; Nx</code>（只打 20 站）时，看到的是「网格不一致」而不是 V4；<br>只有输出点数与界面设定一致时，才会进入 V1~V6、才可能看到 V4。</blockquote>
 <hr>
 <h2 id="sec_12">五、常见错误与现象对照</h2>
-<table><thead><tr><th>错误写法</th><th>现象</th><th>平台提示</th></tr></thead><tbody><tr><td><strong>没写循环 / 只照抄注释里的打印示例</strong></td><td>程序只打 0~1 行，型值表是空的</td><td>V1「网格完整」/ V4「覆盖」报错，日志显示点数不足</td></tr><tr><td><strong>界面网格与代码里的 Nx/Nz 不一致</strong></td><td>程序输出的站数 × 水线数与界面设定的对不上</td><td>报告区「网格不一致：界面设定应为 … 站 x … 水线；你的程序输出 …」；把两处改成相同值，或点「重置模板」后重写</td></tr><tr><td><code>halfBreadth = B * (...) </code>（漏 /2）</td><td>船宽一倍，排水量 ×2</td><td>V3「半宽超过 B/2」+ V6 偏差 ≈ +100%</td></tr><tr><td><code>xi = x / L - 1</code>（漏 ×2）</td><td>只用了半条船</td><td>V6 偏差 ≈ −50%</td></tr><tr><td><code>zeta = z / D</code>（漏负号）</td><td>ζ 反号，船体上下颠倒</td><td>V5「端部未趋零」或 V6 大幅偏差</td></tr><tr><td><code>double x = L * i / Nx</code> 中 i、Nx 都是 int 且 L 是 int</td><td>全部 x = 0</td><td>V1 缺格 / V4 未覆盖</td></tr><tr><td><code>printf(&quot;%d,%d,%d&quot;)</code></td><td>数值全 0 或乱码</td><td>解析失败（列数/数字格式）</td></tr><tr><td>循环 <code>i &lt; Nx</code></td><td>少了 x=L 那一站</td><td>V4「站位未覆盖」</td></tr><tr><td>打印左舷（负半宽）</td><td>—</td><td>V3「半宽为负」</td></tr><tr><td><strong>选错「参考船型族」</strong></td><td>体积偏差 12~25%，其余校验全过</td><td>V6「体积偏差」（这是唯一症状）</td></tr><tr><td><strong>误勾「按资料坐标输入」</strong>（本实验应保持不勾）</td><td>程序输出的平台坐标（m）被当成归一化资料坐标换算 ⇒ <img src="keship://sd10/0095" /> m、<img src="keship://sd10/0096" /></td><td>V1 / V4 立即报错；<strong>取消勾选 → 重新点「运行代码」</strong>，代码不用改</td></tr></tbody></table>
+<table><thead><tr><th>错误写法</th><th>现象</th><th>平台提示</th></tr></thead><tbody><tr><td><strong>没写循环 / 只照抄注释里的打印示例</strong></td><td>程序只打 0~1 行，型值表是空的</td><td><strong>0 行</strong>：型值表解析失败；<strong>1 行</strong>：点数远不足 231，先报「网格不一致」并停止。两者都到不了 V1~V6；补全循环打出全部 231 行后再运行</td></tr><tr><td><strong>界面网格与代码里的 Nx/Nz 不一致</strong>，或<strong>循环上界写成 <code>&lt;</code> 导致输出点数不足</strong></td><td>程序输出的站数 × 水线数与界面设定的对不上</td><td>报告区「网格不一致：界面设定应为 … 站 x … 水线；你的程序输出 …」；<strong>先数输出行数</strong>（默认 231 行）并检查循环上界是否为 <code>i &lt;= Nx</code>、<code>j &lt;= Nz</code>，再核对界面与代码里的 Nx/Nz 是否一致（或点「重置模板」后重写）。此时 V1~V6 不执行</td></tr><tr><td><code>halfBreadth = B * (...) </code>（漏 /2）</td><td>船宽一倍，排水量 ×2</td><td>V3「半宽超过 B/2」+ V6 偏差 ≈ +100%</td></tr><tr><td><code>xi = x / L - 1</code>（漏 ×2）</td><td>只用了半条船</td><td>V6 偏差 ≈ −50%</td></tr><tr><td><code>zeta = z / D</code>（漏负号）</td><td>ζ 反号，船体上下颠倒</td><td>V5「端部未趋零」或 V6 大幅偏差</td></tr><tr><td><code>double x = L * i / Nx</code> 中 i、Nx 都是 int 且 L 是 int</td><td>全部 x = 0</td><td>V1 缺格 / V4 未覆盖</td></tr><tr><td><code>printf(&quot;%d,%d,%d&quot;)</code></td><td>数值全 0 或乱码</td><td>解析失败（列数/数字格式）</td></tr><tr><td>循环 <code>i &lt; Nx</code></td><td>少了 x=L 那一站，默认 20/10 下只打 20 站</td><td><strong>先报「网格不一致」</strong>（点数不足，平台先停止，V4 不执行）；按 §3.2 第 3 条先数行数、改上界。仅当输出点数与界面一致时才可能见 V4「站位未覆盖」</td></tr><tr><td>打印左舷（负半宽）</td><td>—</td><td>V3「半宽为负」</td></tr><tr><td><strong>选错「参考船型族」</strong></td><td>体积偏差 12~25%，其余校验全过</td><td>V6「体积偏差」（这是唯一症状）</td></tr><tr><td><strong>误勾「按资料坐标输入」</strong>（本实验应保持不勾）</td><td>程序输出的平台坐标（m）被当成归一化资料坐标换算 ⇒ <img src="keship://sd10/0095" /> m、<img src="keship://sd10/0096" /></td><td>V1 / V4 立即报错；<strong>取消勾选 → 重新点「运行代码」</strong>，代码不用改</td></tr></tbody></table>
 <h3 id="sec_13">离散误差说明（为什么要求 Nx≥20, Nz≥10）</h3>
 <p>同一 Wigley 船型，不同网格下静水力与解析值的偏差：</p>
 <table><thead><tr><th>网格</th><th>水线面面积 Aw</th><th>惯性矩 Ix</th><th>排水体积 ∇</th></tr></thead><tbody><tr><td>10×5</td><td>−0.94%</td><td>−2.16%</td><td>−1.91%</td></tr><tr><td>20×10</td><td>−0.19%</td><td>−0.44%</td><td>−0.42%</td></tr><tr><td>40×20</td><td>0.00%</td><td>0.00%</td><td>−0.05%</td></tr></tbody></table>
@@ -31576,7 +31578,7 @@ z
   </clipPath>
  </defs>
 </svg>)SD10SVG"},
-  {"keship://sd10/0083", R"SD10SVG(<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="79.56" height="20.88" viewBox="0 0 79.56 20.88" xmlns="http://www.w3.org/2000/svg" version="1.1">
+  {"keship://sd10/0083", R"SD10SVG(<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="89.64" height="20.88" viewBox="0 0 89.64 20.88" xmlns="http://www.w3.org/2000/svg" version="1.1">
  
  <defs>
   <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
@@ -31584,8 +31586,8 @@ z
  <g id="figure_1">
   <g id="patch_1">
    <path d="M 0 20.88 
-L 79.56 20.88 
-L 79.56 0 
+L 89.64 20.88 
+L 89.64 0 
 L 0 0 
 L 0 20.88 
 z
@@ -31933,6 +31935,73 @@ L 2694 0
 L 594 0 
 z
 " transform="scale(0.015625)"/>
+     <path id="Cmr10-25" d="M 891 -231 
+Q 891 -194 909 -166 
+L 3809 4153 
+Q 3425 3938 2963 3938 
+Q 2463 3938 2003 4197 
+Q 2131 3891 2131 3513 
+Q 2131 3306 2082 3086 
+Q 2034 2866 1934 2670 
+Q 1834 2475 1676 2348 
+Q 1519 2222 1306 2222 
+Q 1006 2222 790 2422 
+Q 575 2622 467 2922 
+Q 359 3222 359 3513 
+Q 359 3797 467 4098 
+Q 575 4400 790 4600 
+Q 1006 4800 1306 4800 
+Q 1544 4800 1741 4609 
+Q 2256 4103 2963 4103 
+Q 3341 4103 3669 4270 
+Q 3997 4438 4206 4750 
+Q 4238 4800 4306 4800 
+Q 4363 4800 4398 4765 
+Q 4434 4731 4434 4672 
+Q 4434 4638 4416 4609 
+L 1113 -319 
+Q 1084 -359 1019 -359 
+Q 966 -359 928 -318 
+Q 891 -278 891 -231 
+z
+M 1306 2388 
+Q 1622 2388 1784 2764 
+Q 1947 3141 1947 3513 
+Q 1947 3722 1880 3989 
+Q 1813 4256 1669 4445 
+Q 1525 4634 1306 4634 
+Q 988 4634 884 4279 
+Q 781 3925 781 3506 
+Q 781 3103 887 2745 
+Q 994 2388 1306 2388 
+z
+M 4141 -359 
+Q 3841 -359 3625 -159 
+Q 3409 41 3301 342 
+Q 3194 644 3194 934 
+Q 3194 1219 3301 1520 
+Q 3409 1822 3625 2022 
+Q 3841 2222 4141 2222 
+Q 4419 2222 4606 2011 
+Q 4794 1800 4880 1503 
+Q 4966 1206 4966 934 
+Q 4966 728 4917 509 
+Q 4869 291 4770 92 
+Q 4672 -106 4514 -232 
+Q 4356 -359 4141 -359 
+z
+M 4141 -191 
+Q 4356 -191 4503 1 
+Q 4650 194 4715 459 
+Q 4781 725 4781 934 
+Q 4781 1303 4618 1678 
+Q 4456 2053 4141 2053 
+Q 3822 2053 3719 1698 
+Q 3616 1344 3616 928 
+Q 3616 522 3722 165 
+Q 3828 -191 4141 -191 
+z
+" transform="scale(0.015625)"/>
     </defs>
     <use xlink:href="#Cmsy10-6a" transform="translate(0 55.5) scale(0.7)"/>
     <use xlink:href="#Cmmi10-56" transform="translate(19.379883 55.5) scale(0.7)"/>
@@ -31957,6 +32026,7 @@ z
     <use xlink:href="#Cmr10-30" transform="translate(294.379883 -39.876563) scale(0.7)"/>
     <use xlink:href="#Cmsy10-2219" transform="translate(493.473906 0.5)"/>
     <use xlink:href="#Cmr10-31" transform="translate(588.718047 0.5)"/>
+    <use xlink:href="#Cmr10-25" transform="translate(638.718047 0.5)"/>
     <path d="M 0 13 
 L 0 19.25 
 L 463.415312 19.25 
@@ -32404,7 +32474,7 @@ z
   </g>
  </g>
 </svg>)SD10SVG"},
-  {"keship://sd10/0085", R"SD10SVG(<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="74.16" height="21" viewBox="0 0 74.16 21" xmlns="http://www.w3.org/2000/svg" version="1.1">
+  {"keship://sd10/0085", R"SD10SVG(<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="84.24" height="21" viewBox="0 0 84.24 21" xmlns="http://www.w3.org/2000/svg" version="1.1">
  
  <defs>
   <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
@@ -32412,8 +32482,8 @@ z
  <g id="figure_1">
   <g id="patch_1">
    <path d="M 0 21 
-L 74.16 21 
-L 74.16 0 
+L 84.24 21 
+L 84.24 0 
 L 0 0 
 L 0 21 
 z
@@ -32787,6 +32857,73 @@ L 2694 0
 L 594 0 
 z
 " transform="scale(0.015625)"/>
+     <path id="Cmr10-25" d="M 891 -231 
+Q 891 -194 909 -166 
+L 3809 4153 
+Q 3425 3938 2963 3938 
+Q 2463 3938 2003 4197 
+Q 2131 3891 2131 3513 
+Q 2131 3306 2082 3086 
+Q 2034 2866 1934 2670 
+Q 1834 2475 1676 2348 
+Q 1519 2222 1306 2222 
+Q 1006 2222 790 2422 
+Q 575 2622 467 2922 
+Q 359 3222 359 3513 
+Q 359 3797 467 4098 
+Q 575 4400 790 4600 
+Q 1006 4800 1306 4800 
+Q 1544 4800 1741 4609 
+Q 2256 4103 2963 4103 
+Q 3341 4103 3669 4270 
+Q 3997 4438 4206 4750 
+Q 4238 4800 4306 4800 
+Q 4363 4800 4398 4765 
+Q 4434 4731 4434 4672 
+Q 4434 4638 4416 4609 
+L 1113 -319 
+Q 1084 -359 1019 -359 
+Q 966 -359 928 -318 
+Q 891 -278 891 -231 
+z
+M 1306 2388 
+Q 1622 2388 1784 2764 
+Q 1947 3141 1947 3513 
+Q 1947 3722 1880 3989 
+Q 1813 4256 1669 4445 
+Q 1525 4634 1306 4634 
+Q 988 4634 884 4279 
+Q 781 3925 781 3506 
+Q 781 3103 887 2745 
+Q 994 2388 1306 2388 
+z
+M 4141 -359 
+Q 3841 -359 3625 -159 
+Q 3409 41 3301 342 
+Q 3194 644 3194 934 
+Q 3194 1219 3301 1520 
+Q 3409 1822 3625 2022 
+Q 3841 2222 4141 2222 
+Q 4419 2222 4606 2011 
+Q 4794 1800 4880 1503 
+Q 4966 1206 4966 934 
+Q 4966 728 4917 509 
+Q 4869 291 4770 92 
+Q 4672 -106 4514 -232 
+Q 4356 -359 4141 -359 
+z
+M 4141 -191 
+Q 4356 -191 4503 1 
+Q 4650 194 4715 459 
+Q 4781 725 4781 934 
+Q 4781 1303 4618 1678 
+Q 4456 2053 4141 2053 
+Q 3822 2053 3719 1698 
+Q 3616 1344 3616 928 
+Q 3616 522 3722 165 
+Q 3828 -191 4141 -191 
+z
+" transform="scale(0.015625)"/>
     </defs>
     <use xlink:href="#Cmsy10-6a" transform="translate(0 55.5) scale(0.7)"/>
     <use xlink:href="#Cmmi10-64" transform="translate(19.379883 55.5) scale(0.7)"/>
@@ -32810,6 +32947,7 @@ z
     <use xlink:href="#Cmr10-34" transform="translate(306.379883 -40.554688) scale(0.7)"/>
     <use xlink:href="#Cmsy10-2219" transform="translate(448.561523 0.5)"/>
     <use xlink:href="#Cmr10-31" transform="translate(543.805664 0.5)"/>
+    <use xlink:href="#Cmr10-25" transform="translate(593.805664 0.5)"/>
     <path d="M 0 13 
 L 0 19.25 
 L 418.50293 19.25 
@@ -46761,7 +46899,7 @@ z
   </g>
  </g>
 </svg>)SD10SVG"},
-  {"keship://sd10/0141", R"SD10SVG(<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="24.24" height="14.49375" viewBox="0 0 24.24 14.49375" xmlns="http://www.w3.org/2000/svg" version="1.1">
+  {"keship://sd10/0141", R"SD10SVG(<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="34.2" height="14.49375" viewBox="0 0 34.2 14.49375" xmlns="http://www.w3.org/2000/svg" version="1.1">
  
  <defs>
   <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
@@ -46769,8 +46907,8 @@ z
  <g id="figure_1">
   <g id="patch_1">
    <path d="M 0 14.49375 
-L 24.24 14.49375 
-L 24.24 -0 
+L 34.2 14.49375 
+L 34.2 -0 
 L 0 -0 
 L 0 14.49375 
 z
@@ -46875,11 +47013,79 @@ Q 625 716 597 720
 Q 569 725 556 728 
 z
 " transform="scale(0.015625)"/>
+     <path id="Cmr10-25" d="M 891 -231 
+Q 891 -194 909 -166 
+L 3809 4153 
+Q 3425 3938 2963 3938 
+Q 2463 3938 2003 4197 
+Q 2131 3891 2131 3513 
+Q 2131 3306 2082 3086 
+Q 2034 2866 1934 2670 
+Q 1834 2475 1676 2348 
+Q 1519 2222 1306 2222 
+Q 1006 2222 790 2422 
+Q 575 2622 467 2922 
+Q 359 3222 359 3513 
+Q 359 3797 467 4098 
+Q 575 4400 790 4600 
+Q 1006 4800 1306 4800 
+Q 1544 4800 1741 4609 
+Q 2256 4103 2963 4103 
+Q 3341 4103 3669 4270 
+Q 3997 4438 4206 4750 
+Q 4238 4800 4306 4800 
+Q 4363 4800 4398 4765 
+Q 4434 4731 4434 4672 
+Q 4434 4638 4416 4609 
+L 1113 -319 
+Q 1084 -359 1019 -359 
+Q 966 -359 928 -318 
+Q 891 -278 891 -231 
+z
+M 1306 2388 
+Q 1622 2388 1784 2764 
+Q 1947 3141 1947 3513 
+Q 1947 3722 1880 3989 
+Q 1813 4256 1669 4445 
+Q 1525 4634 1306 4634 
+Q 988 4634 884 4279 
+Q 781 3925 781 3506 
+Q 781 3103 887 2745 
+Q 994 2388 1306 2388 
+z
+M 4141 -359 
+Q 3841 -359 3625 -159 
+Q 3409 41 3301 342 
+Q 3194 644 3194 934 
+Q 3194 1219 3301 1520 
+Q 3409 1822 3625 2022 
+Q 3841 2222 4141 2222 
+Q 4419 2222 4606 2011 
+Q 4794 1800 4880 1503 
+Q 4966 1206 4966 934 
+Q 4966 728 4917 509 
+Q 4869 291 4770 92 
+Q 4672 -106 4514 -232 
+Q 4356 -359 4141 -359 
+z
+M 4141 -191 
+Q 4356 -191 4503 1 
+Q 4650 194 4715 459 
+Q 4781 725 4781 934 
+Q 4781 1303 4618 1678 
+Q 4456 2053 4141 2053 
+Q 3822 2053 3719 1698 
+Q 3616 1344 3616 928 
+Q 3616 522 3722 165 
+Q 3828 -191 4141 -191 
+z
+" transform="scale(0.015625)"/>
     </defs>
-    <use xlink:href="#Cmr10-30" transform="translate(0 0.390625)"/>
-    <use xlink:href="#Cmmi10-3a" transform="translate(50 0.390625)"/>
-    <use xlink:href="#Cmr10-35" transform="translate(77.685547 0.390625)"/>
-    <use xlink:href="#Cmr10-30" transform="translate(127.685547 0.390625)"/>
+    <use xlink:href="#Cmr10-30"/>
+    <use xlink:href="#Cmmi10-3a" transform="translate(50 0)"/>
+    <use xlink:href="#Cmr10-35" transform="translate(77.685547 0)"/>
+    <use xlink:href="#Cmr10-30" transform="translate(127.685547 0)"/>
+    <use xlink:href="#Cmr10-25" transform="translate(177.685547 0)"/>
    </g>
   </g>
  </g>
@@ -54637,7 +54843,7 @@ z
   </g>
  </g>
 </svg>)SD10SVG"},
-  {"keship://sd10/0176", R"SD10SVG(<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="22.44" height="14.49375" viewBox="0 0 22.44 14.49375" xmlns="http://www.w3.org/2000/svg" version="1.1">
+  {"keship://sd10/0176", R"SD10SVG(<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="49.08" height="14.49375" viewBox="0 0 49.08 14.49375" xmlns="http://www.w3.org/2000/svg" version="1.1">
  
  <defs>
   <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
@@ -54645,8 +54851,8 @@ z
  <g id="figure_1">
   <g id="patch_1">
    <path d="M 0 14.49375 
-L 22.44 14.49375 
-L 22.44 -0 
+L 49.08 14.49375 
+L 49.08 -0 
 L 0 -0 
 L 0 14.49375 
 z
@@ -54689,9 +54895,152 @@ L 2694 0
 L 594 0 
 z
 " transform="scale(0.015625)"/>
+     <path id="Cmr10-25" d="M 891 -231 
+Q 891 -194 909 -166 
+L 3809 4153 
+Q 3425 3938 2963 3938 
+Q 2463 3938 2003 4197 
+Q 2131 3891 2131 3513 
+Q 2131 3306 2082 3086 
+Q 2034 2866 1934 2670 
+Q 1834 2475 1676 2348 
+Q 1519 2222 1306 2222 
+Q 1006 2222 790 2422 
+Q 575 2622 467 2922 
+Q 359 3222 359 3513 
+Q 359 3797 467 4098 
+Q 575 4400 790 4600 
+Q 1006 4800 1306 4800 
+Q 1544 4800 1741 4609 
+Q 2256 4103 2963 4103 
+Q 3341 4103 3669 4270 
+Q 3997 4438 4206 4750 
+Q 4238 4800 4306 4800 
+Q 4363 4800 4398 4765 
+Q 4434 4731 4434 4672 
+Q 4434 4638 4416 4609 
+L 1113 -319 
+Q 1084 -359 1019 -359 
+Q 966 -359 928 -318 
+Q 891 -278 891 -231 
+z
+M 1306 2388 
+Q 1622 2388 1784 2764 
+Q 1947 3141 1947 3513 
+Q 1947 3722 1880 3989 
+Q 1813 4256 1669 4445 
+Q 1525 4634 1306 4634 
+Q 988 4634 884 4279 
+Q 781 3925 781 3506 
+Q 781 3103 887 2745 
+Q 994 2388 1306 2388 
+z
+M 4141 -359 
+Q 3841 -359 3625 -159 
+Q 3409 41 3301 342 
+Q 3194 644 3194 934 
+Q 3194 1219 3301 1520 
+Q 3409 1822 3625 2022 
+Q 3841 2222 4141 2222 
+Q 4419 2222 4606 2011 
+Q 4794 1800 4880 1503 
+Q 4966 1206 4966 934 
+Q 4966 728 4917 509 
+Q 4869 291 4770 92 
+Q 4672 -106 4514 -232 
+Q 4356 -359 4141 -359 
+z
+M 4141 -191 
+Q 4356 -191 4503 1 
+Q 4650 194 4715 459 
+Q 4781 725 4781 934 
+Q 4781 1303 4618 1678 
+Q 4456 2053 4141 2053 
+Q 3822 2053 3719 1698 
+Q 3616 1344 3616 928 
+Q 3616 522 3722 165 
+Q 3828 -191 4141 -191 
+z
+" transform="scale(0.015625)"/>
+     <path id="Cmsy10-a2" d="M 538 1600 
+Q 538 1691 584 1772 
+Q 631 1853 714 1903 
+Q 797 1953 891 1953 
+Q 981 1953 1064 1903 
+Q 1147 1853 1194 1772 
+Q 1241 1691 1241 1600 
+Q 1241 1456 1139 1351 
+Q 1038 1247 891 1247 
+Q 747 1247 642 1351 
+Q 538 1456 538 1600 
+z
+" transform="scale(0.015625)"/>
+     <path id="Cmmi10-42" d="M 319 0 
+Q 256 0 256 84 
+Q 259 100 268 137 
+Q 278 175 293 200 
+Q 309 225 341 225 
+Q 522 225 656 234 
+Q 791 244 884 269 
+Q 959 297 1006 441 
+L 1881 3956 
+Q 1894 4019 1894 4044 
+Q 1894 4113 1819 4122 
+Q 1697 4147 1356 4147 
+Q 1294 4147 1294 4231 
+Q 1297 4247 1306 4286 
+Q 1316 4325 1333 4348 
+Q 1350 4372 1375 4372 
+L 3669 4372 
+Q 3878 4372 4083 4320 
+Q 4288 4269 4461 4156 
+Q 4634 4044 4736 3876 
+Q 4838 3709 4838 3488 
+Q 4838 3247 4714 3040 
+Q 4591 2834 4395 2681 
+Q 4200 2528 3973 2429 
+Q 3747 2331 3500 2284 
+Q 3675 2284 3854 2215 
+Q 4034 2147 4175 2028 
+Q 4316 1909 4402 1743 
+Q 4488 1578 4488 1388 
+Q 4488 1003 4219 684 
+Q 3950 366 3542 183 
+Q 3134 0 2753 0 
+L 319 0 
+z
+M 1497 275 
+Q 1497 225 1716 225 
+L 2631 225 
+Q 2944 225 3231 398 
+Q 3519 572 3692 859 
+Q 3866 1147 3866 1459 
+Q 3866 1650 3786 1820 
+Q 3706 1991 3556 2089 
+Q 3406 2188 3213 2188 
+L 1966 2188 
+L 1522 416 
+Q 1497 328 1497 275 
+z
+M 2009 2356 
+L 2981 2356 
+Q 3288 2356 3577 2512 
+Q 3866 2669 4048 2937 
+Q 4231 3206 4231 3506 
+Q 4231 3784 4057 3965 
+Q 3884 4147 3609 4147 
+L 2731 4147 
+Q 2559 4147 2500 4115 
+Q 2441 4084 2400 3928 
+L 2009 2356 
+z
+" transform="scale(0.015625)"/>
     </defs>
-    <use xlink:href="#Cmmi10-3c" transform="translate(17.558594 0.390625)"/>
-    <use xlink:href="#Cmr10-31" transform="translate(112.802734 0.390625)"/>
+    <use xlink:href="#Cmmi10-3c" transform="translate(17.558594 0)"/>
+    <use xlink:href="#Cmr10-31" transform="translate(112.802734 0)"/>
+    <use xlink:href="#Cmr10-25" transform="translate(162.802734 0)"/>
+    <use xlink:href="#Cmsy10-a2" transform="translate(263.662109 0)"/>
+    <use xlink:href="#Cmmi10-42" transform="translate(308.90625 0)"/>
    </g>
   </g>
  </g>

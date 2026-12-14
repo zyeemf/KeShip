@@ -21,6 +21,7 @@
 
 #include <QDialog>
 #include <QStandardItemModel>
+#include <QProcess>
 #include <set>
 
 #include <rclcpp/rclcpp.hpp>
@@ -46,6 +47,18 @@ class MenuPluginKeship : public gz::gui::Plugin
   Q_PROPERTY(QStringList waterAreaSeaStates READ GetWaterAreaSeaStates NOTIFY ModelNamesChanged)
   Q_PROPERTY(QVariantList worldHierarchy READ GetWorldHierarchy NOTIFY ModelNamesChanged)
   Q_PROPERTY(bool structVisualVisible READ isStructVisualVisible NOTIFY StructVisualVisibleChanged)
+  /// \brief 原点 NED 三色坐标轴（keship_ned_axes）是否显示
+  Q_PROPERTY(bool axesVisible READ isAxesVisible NOTIFY AxesVisibleChanged)
+  /// \brief 外部通信网关（v2：TCP 控制/查询 + UDP 遥测）是否在运行
+  Q_PROPERTY(bool gatewayRunning READ isGatewayRunning NOTIFY GatewayChanged)
+  /// \brief 已连接客户端数（网关 STATUS 行解析）
+  Q_PROPERTY(int gatewayClients READ gatewayClients NOTIFY GatewayChanged)
+  /// \brief announce 广播地址（网关 STATUS 行解析）
+  Q_PROPERTY(QString gatewayBroadcastAddr READ gatewayBroadcastAddr NOTIFY GatewayChanged)
+  /// \brief 客户端应连接的地址 "IP:端口"（本机局域网 IP，不是广播地址）
+  Q_PROPERTY(QString gatewayConnectAddr READ gatewayConnectAddr NOTIFY GatewayChanged)
+  /// \brief 网关监听端口（供菜单显示本机回环地址用）
+  Q_PROPERTY(int gatewayPort READ gatewayPort NOTIFY GatewayChanged)
 
 
   /// \brief Constructor
@@ -68,6 +81,8 @@ class MenuPluginKeship : public gz::gui::Plugin
   /// \brief 结构模型（传感器 + 设备装饰）是否在 3D 场景中显示；推进器外观不受此开关影响。
   public: bool isStructVisualVisible() const
       { return keship::ModelManager::StructVisualEnabled(); }
+  /// \brief 原点 NED 三色轴是否显示（默认显示；隐藏靠把 model 移到 z=−1000）
+  public: bool isAxesVisible() const { return axesVisible_; }
   /// \brief Get model static flags.
   public: QVariantList GetModelStaticFlags() const;
   public: QVariantList GetModelMathHullFlags() const;
@@ -93,6 +108,9 @@ class MenuPluginKeship : public gz::gui::Plugin
   signals: void SelectedIndexChanged();
   /// \brief 结构模型显示开关变化信号。
   signals: void StructVisualVisibleChanged();
+  signals: void AxesVisibleChanged();
+  /// \brief 网关运行状态或广播模式发生变化
+  signals: void GatewayChanged();
 
 
   /// \brief Load world from file.
@@ -101,6 +119,45 @@ class MenuPluginKeship : public gz::gui::Plugin
   protected slots: void OnPauseToggle();
   /// \brief 切换「结构模型」（传感器 + 设备装饰）在场景中的显示。推进器外观常显，不参与。
   protected slots: void OnToggleStructVisual();
+  /// \brief 显示/隐藏原点 NED 三色坐标轴（keship_ned_axes）
+  protected slots: void OnToggleAxesVisible(bool _visible);
+  /// \brief 把 3D 相机恢复到初始视角（world SDF camera_pose 定稿值）
+  protected slots: void OnResetView();
+  /// \brief 启停外部通信网关（`launch/keship_net_bridge`，独立子进程）
+  ///        —— 关闭 KeShip 时子进程随 QProcess 析构终止，不需要额外清理
+  protected slots: void OnBtn_ToggleGateway();
+
+  /// \brief 帮助 → 版本信息：版本（构建期注入，源为 package.xml 的 <version>）、
+  ///        构建日期、Qt 版本、gz-sim 版本。学生报错时可直接照抄这四项。
+  protected slots: void OnBtn_About();
+  /// \brief 帮助 → 使用说明：用系统浏览器打开文档页（Gitee Wiki，国内可访问）
+  protected slots: void OnBtn_Help();
+
+  /// \brief 外部通信网关是否在运行
+  public: bool isGatewayRunning() const;
+  /// \brief 已连接客户端数
+  public: int gatewayClients() const;
+  /// \brief announce 广播地址（网关未知时为空串）
+  public: QString gatewayBroadcastAddr() const;
+  /// \brief 客户端应连接的地址 "IP:端口"
+  public: QString gatewayConnectAddr() const;
+  /// \brief 网关监听端口
+  public: int gatewayPort() const;
+  /// \brief 启动网关子进程（已运行则无操作）
+  private: void StartGateway();
+  /// \brief 停止网关子进程并等待其退出
+  private: void StopGateway();
+
+  /// \brief 网关子进程（nullptr = 从未启动）
+  private: QProcess *gatewayProcess_ = nullptr;
+  /// \brief 网关监听端口（TCP 与 UDP 共用）
+  private: int gatewayPort_ = 9900;
+  /// \brief 已连接客户端数（由网关 STATUS 行更新）
+  private: int gatewayClients_ = 0;
+  /// \brief announce 广播地址（由网关 STATUS 行更新）
+  private: QString gatewayBroadcastAddr_;
+  /// \brief 客户端连接地址 "IP:端口"（由网关 STATUS 行更新）
+  private: QString gatewayConnectAddr_;
   /// \brief Save world (all models).
   protected slots: void OnBtn_SaveWorld();
   /// \brief 保存子世界（按子 World 链独立导出；弹对话框确认）
@@ -172,7 +229,7 @@ class MenuPluginKeship : public gz::gui::Plugin
   /// \brief 任务监控 (Phase 13)
   protected slots: void OnBtn_TaskMonitor();
   /// \brief 新建数学船型 (Phase B)
-  protected slots: void OnBtn_NewMathHull();
+  protected slots: void OnBtn_NewMathHull(const QString &_windowTitle = QString());
   /// \brief 排水量测量实验 (Phase C)
   protected slots: void OnBtn_Displacement();
   /// \brief 编辑浮力体
@@ -336,6 +393,9 @@ class MenuPluginKeship : public gz::gui::Plugin
   private: void PublishWaveParams(const keship::WaveParams &_wp,
                                   const std::string &_areaName = "");
   /// \brief 持久发送器：避免每次新建 Advertise 的握手竞态导致消息丢失
+
+  /// \brief 原点坐标轴显示状态（默认显示）
+  private: bool axesVisible_ = true;
 
   private: struct CachedPose { double x = 0, y = 0, yaw = 0; };
   private: std::map<std::string, CachedPose> modelPoseCache_;

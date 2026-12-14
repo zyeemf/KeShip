@@ -3,7 +3,7 @@
 # FATAL_ERROR：如果 CMake 版本低于 3.22.1，会导致 CMake 报错并停止构建
 cmake_minimum_required(VERSION 3.22.1 FATAL_ERROR)
 # 项目名称
-project(keship VERSION 0.0.1)
+project(keship VERSION 0.3.0)
 
 # 设置C++标准
 set(CMAKE_CXX_STANDARD 17)
@@ -210,6 +210,38 @@ ament_target_dependencies(MenuPluginKeship
 )
 # Phase 10: toml++ header-only library
 target_include_directories(MenuPluginKeship PRIVATE extern/toml++)
+
+# ── 版本信息（帮助 → 版本信息）────────────────────────────────────────────
+# 单一来源 = package.xml 的 <version>（ROS 侧权威）；构建期注入宏，界面与 C++ 不手写数字。
+# 改版本只改 package.xml 一处，重编即生效。解析失败时回退 PROJECT_VERSION 并告警，
+# 不允许静默显示空/错误版本。
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/package.xml _keship_pkg_xml)
+# 只改 package.xml 不会触发 CMake 重新配置 ⇒ 版本宏不更新。显式声明配置依赖，
+# 否则「改 package.xml 一处即生效」这句注释是假的（需手动删 CMakeCache 才更新）。
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  ${CMAKE_CURRENT_SOURCE_DIR}/package.xml)
+if(_keship_pkg_xml MATCHES "<version>([0-9]+\\.[0-9]+\\.[0-9]+[0-9A-Za-z.+-]*)</version>")
+  set(KESHIP_VERSION "${CMAKE_MATCH_1}")
+else()
+  set(KESHIP_VERSION "${PROJECT_VERSION}")
+  message(WARNING "package.xml 未解析到 <version>，版本信息回退为 ${PROJECT_VERSION}")
+endif()
+string(TIMESTAMP KESHIP_BUILD_DATE "%Y-%m-%d" UTC)
+# ROS 2 发行版：构建期记录一份，供「版本信息」在运行期环境变量缺失时兜底 ——
+# 否则会出现"未检测到"这种对学生没有信息量、还显得平台没配好的字样。
+# 本包依赖 ament，构建时必须 source 过 ROS，故正常情况下一定有值。
+if(DEFINED ENV{ROS_DISTRO} AND NOT "$ENV{ROS_DISTRO}" STREQUAL "")
+  set(KESHIP_ROS_DISTRO "$ENV{ROS_DISTRO}")
+else()
+  set(KESHIP_ROS_DISTRO "unknown")
+endif()
+target_compile_definitions(MenuPluginKeship PRIVATE
+  KESHIP_VERSION="${KESHIP_VERSION}"
+  KESHIP_BUILD_DATE="${KESHIP_BUILD_DATE}"
+  KESHIP_GZ_SIM_VER="${GZ_SIM_VER}"
+  KESHIP_ROS_DISTRO="${KESHIP_ROS_DISTRO}"
+)
+message(STATUS "KeShip GUI 版本注入：${KESHIP_VERSION}（${KESHIP_BUILD_DATE} · ROS 2 ${KESHIP_ROS_DISTRO} · gz-sim ${GZ_SIM_VER}）")
 # 安装插件配置文件
 install(FILES
   config/MenuPluginKeship.Config
@@ -403,6 +435,24 @@ if(KESHIP_BUILD_TESTS)
   ament_target_dependencies(sl02_hull_dialog_test rclcpp ament_index_cpp)
   add_test(NAME sl02_hull_dialog COMMAND sl02_hull_dialog_test)
 
+  # ---- HS-01 型线图与静水力曲线（离屏 Qt，2026-11-14，卡片 K1/K2/K3/K5）----
+  # 断言：三视图统一布局（中站线共线 / 同 left·width / 站距 = L/Nx·scale / 极端参数提示）
+  #       + 六族船型 × 13 项读数（旧口径 8 + 设计吃水口径 5，对照 repro_hydro.py）
+  #       + 型线图可离屏渲染并出图
+  add_executable(hs01_dialog_test
+    src_cpp/test/hs01_dialog_test.cc
+    src_cpp/gui/keship/shared/ShipHullDialog.cc
+    src_cpp/gui/keship/shared/LinesPlanDialog.cc
+    src_cpp/gui/keship/shared/UiTheme.cc)
+  target_include_directories(hs01_dialog_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src_cpp/gui/keship
+    ${CMAKE_CURRENT_SOURCE_DIR}/src_cpp/gui/keship/shared
+    ${CMAKE_CURRENT_SOURCE_DIR}/src_cpp/utils
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(hs01_dialog_test gz-gui8::gz-gui8 Qt5::Widgets keship_utils)
+  ament_target_dependencies(hs01_dialog_test rclcpp ament_index_cpp)
+  add_test(NAME hs01_dialog COMMAND hs01_dialog_test)
+
   # ---- 甲-4：数学船型"改质量→重建"回归探针（2026-10-25）
   # 需要一套运行中的世界，故**不进 ctest**；用法见 tools/gui_test/run_rebuild_probe.sh
   add_executable(mathhull_rebuild_probe src_cpp/test/mathhull_rebuild_probe.cc)
@@ -539,6 +589,7 @@ if(KESHIP_BUILD_TESTS)
   # GUI 测试强制离屏：否则无 DISPLAY 的环境（CI / 纯 headless）会 SIGABRT。
   set_tests_properties(ms06_v2 ms06_v2_extra ms06_p3_modal ms06_layout_shot
                        sl02_hull_dialog sdf_assembly sd08_lines sd10_dialog
+                       hs01_dialog
                        PROPERTIES LABELS regression
                                   ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 

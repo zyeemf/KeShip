@@ -27,7 +27,7 @@ SensorEditorDialog::SensorEditorDialog(
 {
   setWindowTitle("传感器配置 — " + modelName_);
   setModal(false);
-  resize(780, 500);
+  resize(780, 620);   /// ★ SL-11 Phase 3：新增 Lidar 规格行，500 不够
 
   auto *mainLayout = new QVBoxLayout(this);
 
@@ -75,6 +75,80 @@ SensorEditorDialog::SensorEditorDialog(
 
   camCostLabel_ = new QLabel;
   formLayout->addRow("预计成本:", camCostLabel_);
+
+  /// ★ 2026-12-12 SL-11 Phase 3：Lidar 规格三行（仅 Lidar 时可见）。
+  ///   控件范围直接取 ModelManager.hh 的合法区间 ⇒ GUI 选不出非法值；
+  ///   量程 min/max 的反序仍可能发生，由 ClampLidarSpec 修正并在成本行回显。
+  auto *lidarRow1 = new QWidget;
+  auto *lidarRow1Layout = new QHBoxLayout(lidarRow1);
+  lidarRow1Layout->setContentsMargins(0, 0, 0, 0);
+  lidarChanSpin_ = new QSpinBox;
+  lidarChanSpin_->setRange(keship::kLidarMinChannels, keship::kLidarMaxChannels);
+  lidarChanSpin_->setValue(keship::kLidarDefaultChannels);
+  lidarChanSpin_->setSuffix(" 线");
+  lidarSampSpin_ = new QSpinBox;
+  lidarSampSpin_->setRange(keship::kLidarMinSamples, keship::kLidarMaxSamples);
+  lidarSampSpin_->setValue(keship::kLidarDefaultSamples);
+  lidarSampSpin_->setSuffix(" 采样");
+  lidarRow1Layout->addWidget(lidarChanSpin_);
+  lidarRow1Layout->addWidget(new QLabel("×"));
+  lidarRow1Layout->addWidget(lidarSampSpin_);
+  formLayout->addRow("线数 / 采样:", lidarRow1);
+
+  auto *lidarRow2 = new QWidget;
+  auto *lidarRow2Layout = new QHBoxLayout(lidarRow2);
+  lidarRow2Layout->setContentsMargins(0, 0, 0, 0);
+  lidarVfovSpin_ = new QDoubleSpinBox;
+  lidarVfovSpin_->setRange(keship::kLidarMinVfovHalfDeg,
+                           keship::kLidarMaxVfovHalfDeg);
+  lidarVfovSpin_->setDecimals(1);
+  lidarVfovSpin_->setSingleStep(1.0);
+  lidarVfovSpin_->setPrefix("±");
+  lidarVfovSpin_->setSuffix("°");
+  lidarVfovSpin_->setValue(keship::kLidarDefaultVfovHalfDeg);
+  lidarRateSpin_ = new QDoubleSpinBox;
+  lidarRateSpin_->setRange(keship::kLidarMinRate, keship::kLidarMaxRate);
+  lidarRateSpin_->setDecimals(1);
+  lidarRateSpin_->setSingleStep(1.0);
+  lidarRateSpin_->setSuffix(" Hz");
+  lidarRateSpin_->setValue(keship::kLidarDefaultRate);
+  lidarRow2Layout->addWidget(lidarVfovSpin_);
+  lidarRow2Layout->addWidget(new QLabel("@"));
+  lidarRow2Layout->addWidget(lidarRateSpin_);
+  formLayout->addRow("垂直视场 / 更新率:", lidarRow2);
+
+  auto *lidarRow3 = new QWidget;
+  auto *lidarRow3Layout = new QHBoxLayout(lidarRow3);
+  lidarRow3Layout->setContentsMargins(0, 0, 0, 0);
+  lidarRangeMinSpin_ = new QDoubleSpinBox;
+  lidarRangeMinSpin_->setRange(keship::kLidarMinRangeMin,
+                               keship::kLidarMaxRangeMin);
+  lidarRangeMinSpin_->setDecimals(2);
+  lidarRangeMinSpin_->setSingleStep(0.1);
+  lidarRangeMinSpin_->setSuffix(" m");
+  lidarRangeMinSpin_->setValue(keship::kLidarDefaultRangeMin);
+  lidarRangeMaxSpin_ = new QDoubleSpinBox;
+  lidarRangeMaxSpin_->setRange(keship::kLidarMinRangeMax,
+                               keship::kLidarMaxRangeMax);
+  lidarRangeMaxSpin_->setDecimals(2);
+  lidarRangeMaxSpin_->setSingleStep(0.1);
+  lidarRangeMaxSpin_->setSuffix(" m");
+  lidarRangeMaxSpin_->setValue(keship::kLidarDefaultRangeMax);
+  lidarRow3Layout->addWidget(lidarRangeMinSpin_);
+  lidarRow3Layout->addWidget(new QLabel("–"));
+  lidarRow3Layout->addWidget(lidarRangeMaxSpin_);
+  formLayout->addRow("量程:", lidarRow3);
+
+  lidarCostLabel_ = new QLabel;
+  lidarCostLabel_->setWordWrap(true);
+  formLayout->addRow("预计成本:", lidarCostLabel_);
+
+  lidarHintLabel_ = new QLabel(
+      "提示：16 线时 2D 扫描取 +1° 行；需要 0° 请设 1 或 15 线。\n"
+      "打开 2D 查看器也会按此线数渲染；点云仅在切到 3D 页时订阅。");
+  lidarHintLabel_->setWordWrap(true);
+  lidarHintLabel_->setStyleSheet("color:#666;");
+  formLayout->addRow(lidarHintLabel_);
 
   formLayout_ = formLayout;
 
@@ -137,7 +211,19 @@ SensorEditorDialog::SensorEditorDialog(
           this, [this](int) { onCameraSpecChanged(); });
   connect(camRateCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
           this, [this](int) { onCameraSpecChanged(); });
+
+  /// ★ 2026-12-12 SL-11 Phase 3：Lidar 规格变化 → 重算成本/回显
+  connect(lidarChanSpin_, QOverload<int>::of(&QSpinBox::valueChanged),
+          this, [this](int) { onLidarSpecChanged(); });
+  connect(lidarSampSpin_, QOverload<int>::of(&QSpinBox::valueChanged),
+          this, [this](int) { onLidarSpecChanged(); });
+  for (QDoubleSpinBox *sp : {lidarVfovSpin_, lidarRateSpin_,
+                             lidarRangeMinSpin_, lidarRangeMaxSpin_})
+    connect(sp, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+            this, [this](double) { onLidarSpecChanged(); });
+
   updateCameraRows();   /// 初始无选中 ⇒ 隐藏
+  updateLidarRows();    /// 初始无选中 ⇒ 隐藏
 }
 
 //////////////////////////////////////////////////////////////////////////////////
@@ -198,6 +284,92 @@ void SensorEditorDialog::onCameraSpecChanged()
     txt += QString("　⚠ 多模型时实时率(RTF)会下降 —— 只影响出结果的快慢，**不影响仿真结果**");
   camCostLabel_->setText(txt);
   camCostLabel_->setStyleSheet(ratio > 2.0 ? "color:#ef6c00;" : "");
+}
+
+//////////////////////////////////////////////////////////////////////////////////
+/// ★ 2026-12-12 SL-11 Phase 3：Lidar 规格三行只在选中 **Lidar** 时出现。
+///   三行都是"复合控件"（QWidget + QHBoxLayout）⇒ 直接隐藏整行，
+///   再隐藏 QFormLayout 为该行生成的标题（否则留下"线数 / 采样:"孤零零）。
+void SensorEditorDialog::updateLidarRows()
+{
+  const bool isLidar = (selectedIdx_ >= 0 && selectedIdx_ < (int)config_.size()
+                        && config_[selectedIdx_].type == keship::SensorType::Lidar);
+  QWidget *rows[] = {
+      lidarChanSpin_ ? lidarChanSpin_->parentWidget() : nullptr,
+      lidarVfovSpin_ ? lidarVfovSpin_->parentWidget() : nullptr,
+      lidarRangeMinSpin_ ? lidarRangeMinSpin_->parentWidget() : nullptr};
+  for (QWidget *w : rows)
+  {
+    if (!w) continue;
+    w->setVisible(isLidar);
+    if (formLayout_)
+      if (auto *lbl = formLayout_->labelForField(w))
+        lbl->setVisible(isLidar);
+  }
+  if (lidarCostLabel_)
+  {
+    lidarCostLabel_->setVisible(isLidar);
+    if (formLayout_)
+      if (auto *lbl = formLayout_->labelForField(lidarCostLabel_))
+        lbl->setVisible(isLidar);
+  }
+  if (lidarHintLabel_)
+    lidarHintLabel_->setVisible(isLidar);
+  if (isLidar)
+    onLidarSpecChanged();
+}
+
+//////////////////////////////////////////////////////////////////////////////////
+/// 重算并显示 Lidar"预计成本"：相对默认 16×360@10 Hz。
+/// 显示的是 `ClampLidarSpec()` 夹紧后的实际生效值；被夹紧时直接回显。
+void SensorEditorDialog::onLidarSpecChanged()
+{
+  if (!lidarChanSpin_ || !lidarSampSpin_ || !lidarVfovSpin_ ||
+      !lidarRateSpin_ || !lidarRangeMinSpin_ || !lidarRangeMaxSpin_ ||
+      !lidarCostLabel_)
+    return;
+
+  bool clamped = false;
+  const keship::LidarSpec sp = keship::ClampLidarSpec(
+      lidarChanSpin_->value(), lidarSampSpin_->value(),
+      lidarVfovSpin_->value(), lidarRateSpin_->value(),
+      lidarRangeMinSpin_->value(), lidarRangeMaxSpin_->value(), &clamped);
+
+  const double base = double(keship::kLidarDefaultChannels)
+                    * keship::kLidarDefaultSamples * keship::kLidarDefaultRate;
+  const double ratio = double(sp.channels) * sp.samples * sp.rate / base;
+
+  QString txt = QString("×%1（默认 ×1.0；按线数×采样×更新率估算）")
+                    .arg(ratio, 0, 'f', 2);
+  if (clamped)
+    txt = QString("×%1 ⚠ 已按合法区间修正 → %2 线 × %3 采样，±%4°，%5 Hz，%6–%7 m")
+              .arg(ratio, 0, 'f', 2)
+              .arg(sp.channels).arg(sp.samples)
+              .arg(sp.vfovHalfDeg, 0, 'f', 1)
+              .arg(sp.rate, 0, 'f', 1)
+              .arg(sp.rangeMin, 0, 'f', 2)
+              .arg(sp.rangeMax, 0, 'f', 2);
+  txt += QString("　每帧约 %1 点").arg(sp.channels * sp.samples);
+  if (ratio > 2.0)
+    txt += QString("；⚠ 多模型时实时率(RTF)会下降 —— 只影响出结果快慢，不影响仿真结果");
+  lidarCostLabel_->setText(txt);
+  lidarCostLabel_->setStyleSheet(ratio > 2.0 ? "color:#ef6c00;" : "");
+
+  if (lidarHintLabel_)
+  {
+    if (sp.channels == 1)
+      lidarHintLabel_->setText(
+          "当前为单线 2D：不写 <vertical>，2D 扫描为 0°。\n"
+          "只有 2D 页时不会订阅点云；切到 3D 页才建立点云订阅。");
+    else if (sp.channels == 15)
+      lidarHintLabel_->setText(
+          "15 线：2D 扫描取中间行 0°。\n"
+          "打开 2D 查看器也会按 15 线渲染；点云仅在切到 3D 页时订阅。");
+    else
+      lidarHintLabel_->setText(
+          "提示：16 线时 2D 扫描取 +1° 行；需要 0° 请设 1 或 15 线。\n"
+          "打开 2D 查看器也会按此线数渲染；点云仅在切到 3D 页时订阅。");
+  }
 }
 
 //////////////////////////////////////////////////////////////////////////////////
@@ -326,7 +498,22 @@ void SensorEditorDialog::onSelectionChanged()
       if (std::fabs(keship::kCameraRates[i] - sp.rate) < 1e-9)
         camRateCombo_->setCurrentIndex(i);
   }
+
+  /// ★ 2026-12-12 SL-11 Phase 3：填充 Lidar 规格（0 = 未指定 ⇒ 默认档）
+  {
+    bool cl = false;
+    const keship::LidarSpec sp = keship::ClampLidarSpec(
+        inst.lidarChannels, inst.lidarSamples, inst.lidarVfovHalfDeg,
+        inst.lidarRate, inst.lidarRangeMin, inst.lidarRangeMax, &cl);
+    lidarChanSpin_->setValue(sp.channels);
+    lidarSampSpin_->setValue(sp.samples);
+    lidarVfovSpin_->setValue(sp.vfovHalfDeg);
+    lidarRateSpin_->setValue(sp.rate);
+    lidarRangeMinSpin_->setValue(sp.rangeMin);
+    lidarRangeMaxSpin_->setValue(sp.rangeMax);
+  }
   updateCameraRows();
+  updateLidarRows();
 
   rightPanel_->show();
   if (view3d_) view3d_->setSelectedSensorIdx(selectedIdx_);
@@ -386,6 +573,23 @@ bool SensorEditorDialog::onSaveInstance()
     inst.camHeight = sp.height;
     inst.camRate   = sp.rate;
   }
+  /// ★ 2026-12-12 SL-11 Phase 3：收集 Lidar 规格（写夹紧后的实际生效值，
+  ///   与 SDF 生成 / ksm 序列化共用 ClampLidarSpec ⇒ 三处必然一致）
+  else if (inst.type == keship::SensorType::Lidar &&
+           lidarChanSpin_ && lidarSampSpin_ && lidarVfovSpin_ &&
+           lidarRateSpin_ && lidarRangeMinSpin_ && lidarRangeMaxSpin_)
+  {
+    const keship::LidarSpec sp = keship::ClampLidarSpec(
+        lidarChanSpin_->value(), lidarSampSpin_->value(),
+        lidarVfovSpin_->value(), lidarRateSpin_->value(),
+        lidarRangeMinSpin_->value(), lidarRangeMaxSpin_->value());
+    inst.lidarChannels    = sp.channels;
+    inst.lidarSamples     = sp.samples;
+    inst.lidarVfovHalfDeg = sp.vfovHalfDeg;
+    inst.lidarRate        = sp.rate;
+    inst.lidarRangeMin    = sp.rangeMin;
+    inst.lidarRangeMax    = sp.rangeMax;
+  }
   int savedIdx = selectedIdx_;
   updateList();
   listWidget_->setCurrentRow(savedIdx);
@@ -435,6 +639,7 @@ void SensorEditorDialog::updateParamPanel()
   for (int i = 0; i < 6; i++)
     poseSpin_[i]->setEnabled(valid);
   updateCameraRows();   /// ★ 2026-09-26：无选中/非 Camera 时隐藏规格三行
+  updateLidarRows();    /// ★ 2026-12-12：无选中/非 Lidar 时隐藏雷达规格行
   rightPanel_->setVisible(valid);
 }
 
@@ -490,6 +695,13 @@ keship::SensorConfig SensorEditorDialog::getConfig() const
     inst.camWidth  = s.camWidth;
     inst.camHeight = s.camHeight;
     inst.camRate   = s.camRate;
+    /// ★ 2026-12-12 SL-11 Phase 3：Lidar 规格
+    inst.lidarChannels    = s.lidarChannels;
+    inst.lidarSamples     = s.lidarSamples;
+    inst.lidarVfovHalfDeg = s.lidarVfovHalfDeg;
+    inst.lidarRate        = s.lidarRate;
+    inst.lidarRangeMin    = s.lidarRangeMin;
+    inst.lidarRangeMax    = s.lidarRangeMax;
     cfg.instances.push_back(inst);
   }
   return cfg;
@@ -515,6 +727,13 @@ void SensorEditorDialog::setConfig(const keship::SensorConfig &_config)
     s.camWidth  = inst.camWidth;
     s.camHeight = inst.camHeight;
     s.camRate   = inst.camRate;
+    /// ★ 2026-12-12 SL-11 Phase 3：Lidar 规格（原始值；显示时再夹紧）
+    s.lidarChannels    = inst.lidarChannels;
+    s.lidarSamples     = inst.lidarSamples;
+    s.lidarVfovHalfDeg = inst.lidarVfovHalfDeg;
+    s.lidarRate        = inst.lidarRate;
+    s.lidarRangeMin    = inst.lidarRangeMin;
+    s.lidarRangeMax    = inst.lidarRangeMax;
     config_.push_back(s);
   }
   selectedIdx_ = -1;

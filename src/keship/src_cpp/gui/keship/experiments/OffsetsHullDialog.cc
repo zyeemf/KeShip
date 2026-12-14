@@ -411,8 +411,9 @@ bool OffsetsHullDialog::applyCsvText(const QString &_csv, std::string *_err)
   if (docCoordsCheck_ && docCoordsCheck_->isChecked())
     ConvertDocCoordsToPlatform(d, L, B, D);   ///< 资料坐标 → 平台坐标
 
-  // P-13：界面网格框现在是判据输入。学生代码里的 Nx/Nz 与界面不一致时，
-  // 必须明确报错，不能让学生以为「改了框却没效果」是平台坏了。
+  // P-13：界面网格框现在是判据输入。程序实际输出的站数 x 水线数与界面不符时
+  // （循环上界写成 < 少打一整站，或代码里的 Nx/Nz 与界面不一致），
+  // 必须明确报错并给出正确排查方向，不能让学生以为「改了框却没效果」是平台坏了。
   const int wantStations = (nxSpin_ ? nxSpin_->value() : 20) + 1;
   const int wantWaterlines = (nzSpin_ ? nzSpin_->value() : 10) + 1;
   if (static_cast<int>(d.stations.size()) != wantStations ||
@@ -423,7 +424,9 @@ bool OffsetsHullDialog::applyCsvText(const QString &_csv, std::string *_err)
         std::to_string(wantWaterlines) + " 水线；你的程序输出 " +
         std::to_string(d.stations.size()) + " 站 x " +
         std::to_string(d.waterlines.size()) + " 水线。"
-        "请把代码里的 Nx/Nz 改成与界面一致（或改界面框后点「重置模板」），再运行。");
+        "请先数输出行数（应为 " + std::to_string(wantStations * wantWaterlines) +
+        " 行），确认循环上界写的是 i <= Nx、j <= Nz（写成 < 会少一整站）；"
+        "若代码里的 Nx/Nz 与界面不同，把两处改成一致（或改界面框后点「重置模板」）再运行。");
     lines_ = keship::LinesData{};
     hull_.reset();
     fillTable();

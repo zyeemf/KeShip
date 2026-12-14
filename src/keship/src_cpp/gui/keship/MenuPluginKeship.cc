@@ -33,6 +33,7 @@
 #include <QJsonArray>
 
 #include <gz/msgs/stringmsg.pb.h>
+#include <gz/msgs/pose.pb.h>
 #include <gz/msgs/world_control.pb.h>
 #include <gz/msgs/pose_v.pb.h>
 #include <gz/msgs/param.pb.h>
@@ -41,6 +42,26 @@
 #include <gz/math/Quaternion.hh>
 
 #include <ament_index_cpp/get_package_share_directory.hpp>
+#include <QFileInfo>
+#include <QRegularExpression>
+#include <QThread>
+#include <QDesktopServices>
+#include <QProcess>
+
+// 构建期注入（见 CMakeLists.txt「版本信息」段，源为 package.xml 的 <version>）。
+// 未注入时给可读占位，避免版本信息对话框显示空白 —— 空白会被误当成"版本不明"。
+#ifndef KESHIP_VERSION
+#define KESHIP_VERSION "unknown"
+#endif
+#ifndef KESHIP_BUILD_DATE
+#define KESHIP_BUILD_DATE "unknown"
+#endif
+#ifndef KESHIP_GZ_SIM_VER
+#define KESHIP_GZ_SIM_VER "unknown"
+#endif
+#ifndef KESHIP_ROS_DISTRO
+#define KESHIP_ROS_DISTRO "unknown"
+#endif
 
 #include "editors/ModelSettingsDialog.hh"
 #include "experiments/CylinderTestDialog.hh"
@@ -983,6 +1004,273 @@ bool MenuPluginKeship::SetSimulationPaused(bool _pause)
 }
 
 //////////////////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////
+bool MenuPluginKeship::isGatewayRunning() const
+{
+  return this->gatewayProcess_ != nullptr
+      && this->gatewayProcess_->state() != QProcess::NotRunning;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+int MenuPluginKeship::gatewayClients() const
+{
+  return this->gatewayClients_;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+QString MenuPluginKeship::gatewayBroadcastAddr() const
+{
+  return this->gatewayBroadcastAddr_;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+QString MenuPluginKeship::gatewayConnectAddr() const
+{
+  return this->gatewayConnectAddr_;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+int MenuPluginKeship::gatewayPort() const
+{
+  return this->gatewayPort_;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+void MenuPluginKeship::OnBtn_ToggleGateway()
+{
+  if (this->isGatewayRunning())
+    this->StopGateway();
+  else
+    this->StartGateway();
+}
+
+//-----------------------------------------------------------------------------
+/// 帮助 → 版本信息（2026-11-23 新增）
+/// 版本号只认构建期注入的 KESHIP_VERSION（源为 package.xml），界面不写死数字 ——
+/// 此前 package.xml(0.1.0) / CMakeLists(0.0.1) / 发布 tag(v0.2.1) 三处不一致，
+/// 显示哪个都不对；统一来源后重编即与发布版本同源。
+/// 构建日期取 configure 时间（CMake string TIMESTAMP），不是本文件的编译时刻。
+void MenuPluginKeship::OnBtn_About()
+{
+  // ROS 2 发行版：运行期环境变量优先（学生可能 source 了别的发行版，显示的应是**实际**那个），
+  // 取不到则回退**构建期**注入值（见 CMakeLists.txt）。两处都没有才不显示该行 ——
+  // 不写"未检测到"：对学生没有信息量，还显得平台没配好。
+  QString rosDistro = qEnvironmentVariable("ROS_DISTRO");
+  if (rosDistro.isEmpty())
+  {
+    rosDistro = QStringLiteral(KESHIP_ROS_DISTRO);
+  }
+  if (rosDistro == QStringLiteral("unknown"))
+  {
+    rosDistro.clear();
+  }
+
+  // 行序按张老师 2026-11-23 11:2x 定：作者为表格最后一行，公众号在作者之后（底部）。
+  QString rows;
+  auto addRow = [&rows](const QString &key, const QString &value)
+  {
+    rows += QStringLiteral("<tr><td>%1</td><td>%2</td></tr>").arg(key, value);
+  };
+  addRow(QStringLiteral("版本"),
+         QStringLiteral("<b>%1</b>").arg(QStringLiteral(KESHIP_VERSION)));
+  addRow(QStringLiteral("构建日期"), QStringLiteral(KESHIP_BUILD_DATE));
+  addRow(QStringLiteral("Qt"), QString::fromLatin1(qVersion()));
+  addRow(QStringLiteral("仿真引擎"),
+         QStringLiteral("gz-sim %1").arg(QStringLiteral(KESHIP_GZ_SIM_VER)));
+  if (!rosDistro.isEmpty())
+  {
+    addRow(QStringLiteral("ROS 2"), rosDistro);
+  }
+  addRow(QStringLiteral("作者"), QStringLiteral("嵙舟求舰 · ZhangYu"));
+
+  const QString text =
+      QStringLiteral("<h3>KeShip 具身智能无人船仿真平台</h3>"
+                     "<table cellspacing='6'>%1</table>"
+                     "<p style='color:#666666'>公众号「嵙舟求舰KeShip」</p>")
+          .arg(rows);
+  QMessageBox::about(nullptr, QStringLiteral("版本信息"), text);
+}
+
+//-----------------------------------------------------------------------------
+/// 帮助 → 使用说明（2026-11-23 新增；同日按实测修订打开方式）
+/// 用系统浏览器打开文档页。**不用 zyeemf.github.io** ——
+/// webkeship/CHANNELS.md 守则：国内不把 github.io 作为官网给学生（慢且不稳）；
+/// Gitee Wiki 国内可访问，且已被该文件列为「网页地址」。
+///
+/// ★ WSL 下必须走 Windows interop（2026-11-23 张老师实测「打不开」）：
+///   本机 WSL 内 BROWSER 为空、xdg-open / wslview / 四种常见浏览器均未安装
+///   ⇒ QDesktopServices::openUrl 在这里**必然**返回 false，与代码无关。
+///   故先试 `cmd.exe /c start "" <url>`（Windows 默认浏览器），失败再退回
+///   QDesktopServices（覆盖非 WSL 的本机环境），最后才弹可复制的兜底框。
+void MenuPluginKeship::OnBtn_Help()
+{
+  const QUrl docUrl(QStringLiteral("https://gitee.com/zyeemf/keship/wikis/Home"));
+
+  bool opened = false;
+  if (!qEnvironmentVariableIsEmpty("WSL_DISTRO_NAME"))
+  {
+    // 优先用 /mnt/c 绝对路径：KeShip 由 start_keship.sh 启动时的 PATH 未必含 system32，
+    // 只写 "cmd.exe" 会因找不到命令而静默失败（该坏法表现为"点了没反应"）。
+    const QString winCmd =
+        QFileInfo::exists(QStringLiteral("/mnt/c/Windows/system32/cmd.exe"))
+            ? QStringLiteral("/mnt/c/Windows/system32/cmd.exe")
+            : QStringLiteral("cmd.exe");
+    // `start` 的第一个参数是窗口标题：必须给空串占位，否则 URL 会被当成标题吞掉、
+    // 浏览器根本不会起来（cmd 的坑，不是 QProcess 的）。
+    opened = QProcess::startDetached(
+        winCmd,
+        {QStringLiteral("/c"), QStringLiteral("start"), QString(), docUrl.toString()});
+    if (!opened)
+    {
+      std::cerr << "[Help] cmd.exe 启动失败（非 WSL interop？），退回 QDesktopServices"
+                << std::endl;
+    }
+  }
+  if (!opened)
+  {
+    opened = QDesktopServices::openUrl(docUrl);
+  }
+
+  if (!opened)
+  {
+    std::cerr << "[Help] 无法打开浏览器，文档地址：" << docUrl.toString().toStdString()
+              << std::endl;
+    // 地址必须可选中复制 —— 否则用户只能对着不可选的文字手抄。
+    QMessageBox box(QMessageBox::Information, QStringLiteral("使用说明"),
+                    QStringLiteral("无法自动打开浏览器。请选中下面的地址，复制到浏览器访问："),
+                    QMessageBox::Ok);
+    box.setInformativeText(docUrl.toString());
+    box.setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::LinksAccessibleByMouse);
+    box.exec();
+  }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+void MenuPluginKeship::StartGateway()
+{
+  if (this->isGatewayRunning())
+    return;
+
+  std::string shareDir;
+  try
+  {
+    shareDir = ament_index_cpp::get_package_share_directory("keship");
+  }
+  catch (...)
+  {
+    gzerr << "[net_bridge] 找不到 keship share 目录，无法启动网关（先 colcon build）"
+          << std::endl;
+    return;
+  }
+
+  const QString script =
+      QString::fromStdString(shareDir + "/launch/keship_net_bridge");
+  if (!QFileInfo::exists(script))
+  {
+    gzerr << "[net_bridge] 网关脚本不存在：" << script.toStdString()
+          << "（先 colcon build）" << std::endl;
+    return;
+  }
+
+  if (this->gatewayProcess_ == nullptr)
+  {
+    this->gatewayProcess_ = new QProcess(this);
+    this->gatewayProcess_->setProcessChannelMode(QProcess::MergedChannels);
+    QObject::connect(this->gatewayProcess_,
+        QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+        [this](int _code, QProcess::ExitStatus _status)
+        {
+          Q_UNUSED(_status);
+          gzmsg << "[net_bridge] 网关进程结束（退出码 " << _code << "）" << std::endl;
+          emit this->GatewayChanged();
+        });
+    QObject::connect(this->gatewayProcess_, &QProcess::readyReadStandardOutput,
+        this, [this]()
+        {
+          /// 网关只在状态变化时打印，量很小 ⇒ 直接转控制台便于排查
+          const QByteArray chunk = this->gatewayProcess_->readAllStandardOutput();
+          if (chunk.isEmpty())
+            return;
+          gzmsg << chunk.constData();
+
+          /// 解析机器可读状态行（网关在启动/连接/断开时打印）：
+          ///   STATUS clients=1 port=9900 broadcast=192.168.1.255 local=192.168.1.127
+          /// 用固定 key=value 而非解析中文日志 —— 后者改一个字就失效。
+          /// 注意区分：local 才是客户端要连的地址，broadcast 只用于 announce 发现。
+          static const QRegularExpression re(QStringLiteral(
+              "STATUS clients=(\\d+) port=(\\d+) broadcast=(\\S+) local=(\\S+)"));
+          const QString text = QString::fromUtf8(chunk);
+          auto it = re.globalMatch(text);
+          bool changed = false;
+          while (it.hasNext())
+          {
+            const auto m = it.next();
+            this->gatewayClients_ = m.captured(1).toInt();
+            const QString port = m.captured(2);
+            this->gatewayPort_ = port.toInt();
+            this->gatewayBroadcastAddr_ = m.captured(3);
+            const QString local = m.captured(4);
+            this->gatewayConnectAddr_ = (local.isEmpty() || local == "-")
+                ? QStringLiteral("127.0.0.1:") + port
+                : local + QStringLiteral(":") + port;
+            changed = true;
+          }
+          if (changed)
+            emit this->GatewayChanged();
+        });
+  }
+
+  QStringList args;
+  args << script
+       << "--host" << "0.0.0.0"
+       << "--port" << QString::number(this->gatewayPort_);
+  /// v2：遥测走 UDP 单播（按订阅分发），控制/查询走 TCP；announce 广播由网关默认开启
+
+  this->gatewayProcess_->start("python3", args);
+  if (!this->gatewayProcess_->waitForStarted(3000))
+  {
+    gzerr << "[net_bridge] 网关启动失败："
+          << this->gatewayProcess_->errorString().toStdString() << std::endl;
+  }
+  else if (this->gatewayProcess_->waitForFinished(400))
+  {
+    /// 起来了 ≠ 活着：端口被占、脚本报错时进程会立刻退出。
+    /// 只判 waitForStarted 会误报「已启动」，然后用户面对一个查不出原因的空端口。
+    const QByteArray out = this->gatewayProcess_->readAllStandardOutput();
+    gzerr << "[net_bridge] 网关启动后立即退出，输出如下：\n"
+          << out.constData() << std::endl;
+  }
+  else
+  {
+    gzmsg << "[net_bridge] 网关已启动 udp://0.0.0.0:" << this->gatewayPort_
+          << "（TCP 控制/查询 + UDP 遥测单播）" << std::endl;
+  }
+  emit this->GatewayChanged();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+void MenuPluginKeship::StopGateway()
+{
+  if (this->gatewayProcess_ == nullptr ||
+      this->gatewayProcess_->state() == QProcess::NotRunning)
+  {
+    emit this->GatewayChanged();
+    return;
+  }
+
+  /// SIGTERM：网关会在退出前给非零推力路发一帧 0（有序退出）
+  this->gatewayProcess_->terminate();
+  if (!this->gatewayProcess_->waitForFinished(3000))
+  {
+    gzwarn << "[net_bridge] 网关未在 3s 内退出，强制结束" << std::endl;
+    this->gatewayProcess_->kill();
+    this->gatewayProcess_->waitForFinished(1000);
+  }
+  gzmsg << "[net_bridge] 网关已停止" << std::endl;
+  emit this->GatewayChanged();
+}
+
+////////////////////////////////////////////////////////////////////////////////
 void MenuPluginKeship::OnToggleStructVisual()
 {
   const bool on = !keship::ModelManager::StructVisualEnabled();
@@ -1019,6 +1307,68 @@ void MenuPluginKeship::OnToggleStructVisual()
 
   emit StructVisualVisibleChanged();
   NotifyModelListChanged();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+void MenuPluginKeship::OnToggleAxesVisible(bool _visible)
+{
+  /// 原点 NED 三色轴是 world SDF 里的静态 model（keship_ned_axes）。
+  /// gz-sim 8 无运行时 set_visible 服务 ⇒ 用 set_pose 把它移到 z=−1000（视锥外）实现隐藏、
+  /// 移回 z=0.4 实现显示。model 是 static、无碰撞，移动不影响物理。
+  gz::msgs::Pose req;
+  req.set_name("keship_ned_axes");
+  req.mutable_position()->set_x(0.0);
+  req.mutable_position()->set_y(0.0);
+  req.mutable_position()->set_z(_visible ? 0.4 : -1000.0);
+  gz::msgs::Boolean rep;
+  bool result = false;
+  const bool ok = this->modelManager->GetNode().Request(
+      "/world/keship_world/set_pose", req, 1000, rep, result);
+
+  if (ok && result)
+  {
+    axesVisible_ = _visible;
+    emit AxesVisibleChanged();
+  }
+  std::cout << "keship: 原点坐标轴显示 = " << (_visible ? "开" : "关")
+            << " (" << ((ok && result) ? "成功" : "失败") << ")" << std::endl;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+void MenuPluginKeship::OnResetView()
+{
+  /// 恢复初始视角（2026-12-10 定稿，源码实证后重写）：
+  /// ★ /gui/camera/pose 是 ViewAngle **发布的相机状态**（只读），发消息只会更新其缓存，
+  ///   不会移动相机（CamPoseCb 只改 camPose + 发 CamPoseChanged，不设 moveToPoseValue）。
+  /// 真正移动相机的是 ViewAngle 的 public slot SetCamPose(x,y,z,roll,pitch,yaw)，
+  /// 它设置 moveToPoseValue ⇒ OnRender() 经 MoveToHelper 动画移动相机。
+  /// 这里用 Qt 元对象跨插件调用（同步可靠，不走 transport）。
+  gz::gui::Plugin *viewAngle = nullptr;
+  if (gz::gui::App())
+  {
+    const auto plugins = gz::gui::App()->findChildren<gz::gui::Plugin *>();
+    for (gz::gui::Plugin *p : plugins)
+    {
+      if (p && p->metaObject() &&
+          QString(p->metaObject()->className()).contains("ViewAngle"))
+      {
+        viewAngle = p;
+        break;
+      }
+    }
+  }
+
+  bool ok = false;
+  if (viewAngle)
+  {
+    /// world SDF 定稿 camera_pose = -14.87 0 2.0 0 0.13 0（距原点 15 m、俯角 +0.13 rad）
+    ok = QMetaObject::invokeMethod(viewAngle, "SetCamPose",
+        Q_ARG(double, -14.87), Q_ARG(double, 0.0), Q_ARG(double, 2.0),
+        Q_ARG(double, 0.0), Q_ARG(double, 0.13), Q_ARG(double, 0.0));
+  }
+  std::cout << "keship: 恢复初始视角 "
+            << (ok ? "成功" : (viewAngle ? "调用 SetCamPose 失败" : "未找到 ViewAngle 插件"))
+            << " (-14.87, 0, 2.0, pitch +0.13)" << std::endl;
 }
 
 /////////////////////////////////////////////////
@@ -1933,11 +2283,12 @@ void MenuPluginKeship::OnBtn_SD10_OffsetsHull()
   dialog->show();
 }
 
-void MenuPluginKeship::OnBtn_NewMathHull()
+void MenuPluginKeship::OnBtn_NewMathHull(const QString &_windowTitle)
 {
   /// ★ 2026-10-25：实例名称与生成位姿改由对话框输入（此前名称取自船型名、
   ///   位姿固定 {0, 0, D/2+0.1, 0, 0, 0}）—— HS-01 与本入口是同一个函数，改这里两处同时生效
-  auto *dialog = new ShipHullDialog(this->GetModelNames());
+  /// 2026-12-10：标题由入口传入（HS-01 传实验名，通用入口留空 → 默认标题）
+  auto *dialog = new ShipHullDialog(this->GetModelNames(), nullptr, _windowTitle);
   dialog->setAttribute(Qt::WA_DeleteOnClose);
   QObject::connect(dialog, &ShipHullDialog::spawnRequested, this,
     [this, dialog](keship::ShipHullSpec spec, std::string name) {

@@ -3613,6 +3613,47 @@ CameraSpec ClampCameraSpec(int _w, int _h, double _rate, bool *_outClamped)
                     s.rate  != requested.rate);
   return s;
 }
+
+//////////////////////////////////////////////////////////////////////////////////////////////////
+/// ★ 2026-12-12 SL-11 Phase 3：Lidar 规格夹紧。
+///   与 Camera 同原则：**只做物理合法性校验**，不按成本降级、不吸附档位。
+///   0 / 负值 = "未指定" ⇒ 默认档；`channels == 1` 保留单线（2D）。
+///   量程保证 `max > min`：若用户给反/给等，把 max 抬到 min + 0.1（仍在合法上限内）。
+LidarSpec ClampLidarSpec(int _channels, int _samples, double _vfovHalfDeg,
+                         double _rate, double _rangeMin, double _rangeMax,
+                         bool *_outClamped)
+{
+  LidarSpec s;
+  s.channels    = (_channels > 0)      ? _channels    : kLidarDefaultChannels;
+  s.samples     = (_samples > 0)       ? _samples     : kLidarDefaultSamples;
+  s.vfovHalfDeg = (_vfovHalfDeg > 0.0) ? _vfovHalfDeg : kLidarDefaultVfovHalfDeg;
+  s.rate        = (_rate > 0.0)        ? _rate        : kLidarDefaultRate;
+  s.rangeMin    = (_rangeMin > 0.0)    ? _rangeMin    : kLidarDefaultRangeMin;
+  s.rangeMax    = (_rangeMax > 0.0)    ? _rangeMax    : kLidarDefaultRangeMax;
+
+  const LidarSpec requested = s;
+
+  s.channels    = std::clamp(s.channels, kLidarMinChannels, kLidarMaxChannels);
+  s.samples     = std::clamp(s.samples,  kLidarMinSamples,  kLidarMaxSamples);
+  s.vfovHalfDeg = std::clamp(s.vfovHalfDeg, kLidarMinVfovHalfDeg,
+                             kLidarMaxVfovHalfDeg);
+  s.rate        = std::clamp(s.rate, kLidarMinRate, kLidarMaxRate);
+  s.rangeMin    = std::clamp(s.rangeMin, kLidarMinRangeMin, kLidarMaxRangeMin);
+  s.rangeMax    = std::clamp(s.rangeMax, kLidarMinRangeMax, kLidarMaxRangeMax);
+
+  /// 量程必须 max > min：给反/给等时抬高 max（min ≤ 10，+0.1 不会越过 200）
+  if (s.rangeMax <= s.rangeMin)
+    s.rangeMax = std::min(kLidarMaxRangeMax, s.rangeMin + 0.1);
+
+  if (_outClamped)
+    *_outClamped = (s.channels != requested.channels ||
+                    s.samples != requested.samples ||
+                    s.vfovHalfDeg != requested.vfovHalfDeg ||
+                    s.rate != requested.rate ||
+                    s.rangeMin != requested.rangeMin ||
+                    s.rangeMax != requested.rangeMax);
+  return s;
+}
 }  // namespace keship
 
 //////////////////////////////////////////////////////////////////////////////////////////////////
@@ -4011,17 +4052,39 @@ std::string ModelManager::MakeSensorSDF(const SensorConfig &_config,
     }
 
     case SensorType::Lidar:
+    {
+      /// ★ 2026-12-12 SL-11 Phase 3：规格来自实例（0 = 默认档），统一经
+      ///   ClampLidarSpec() 夹紧。无条件 3D；`channels == 1` 时不写
+      ///   `<vertical>` ⇒ 退回单线 2D（唯一的 2D 模式）。
+      const LidarSpec spec = ClampLidarSpec(
+          inst.lidarChannels, inst.lidarSamples, inst.lidarVfovHalfDeg,
+          inst.lidarRate, inst.lidarRangeMin, inst.lidarRangeMax);
+
       sdf << "      <sensor name=\"" << inst.name << "\" type=\"gpu_lidar\">\n"
           << "        <topic>" << sensorPath + "/scan" << "</topic>\n"
-          << "        <update_rate>10</update_rate>\n"
+          << "        <update_rate>" << spec.rate << "</update_rate>\n"
           << "        <ray>\n"
-          << "          <scan><horizontal><samples>360</samples><resolution>1</resolution><min_angle>-3.14159</min_angle><max_angle>3.14159</max_angle></horizontal></scan>\n"
-          << "          <range><min>0.1</min><max>50</max></range>\n"
+          << "          <scan>\n"
+          << "            <horizontal><samples>" << spec.samples
+          << "</samples><resolution>1</resolution>"
+          << "<min_angle>-3.14159</min_angle><max_angle>3.14159</max_angle></horizontal>\n";
+      if (spec.channels > 1)
+      {
+        const double vhalf = spec.vfovHalfDeg * M_PI / 180.0;
+        sdf << "            <vertical><samples>" << spec.channels
+            << "</samples><resolution>1</resolution>"
+            << "<min_angle>" << -vhalf << "</min_angle>"
+            << "<max_angle>" << vhalf << "</max_angle></vertical>\n";
+      }
+      sdf << "          </scan>\n"
+          << "          <range><min>" << spec.rangeMin << "</min><max>"
+          << spec.rangeMax << "</max></range>\n"
           << "        </ray>\n"
           << "        <pose>" << poseOut[0] << " " << poseOut[1] << " " << poseOut[2]
           << " " << poseOut[3] << " " << poseOut[4] << " " << poseOut[5] << "</pose>\n"
           << "      </sensor>\n";
       break;
+    }
 
     case SensorType::AirSpeed:
       /// ★ 2026-11-01 风杯：gz-sim 8 的 air_speed 传感器。
@@ -4936,6 +4999,24 @@ bool ModelManager::SaveModelToKSM(const std::string &_name, const std::string &_
             cs.rate != kCameraDefaultRate)
           ofs << "," << cs.width << "," << cs.height << "," << cs.rate;
       }
+      /// ★ 2026-12-12 SL-11 Phase 3：Lidar 规格。**非默认档**才追加 6 字段
+      ///   `,线数,采样,垂直半视场(deg),更新率,量程min,量程max`；
+      ///   默认档仍 8 字段 ⇒ 老 ksm / 老工具零影响。写的是夹紧后的实际生效值。
+      else if (inst.type == SensorType::Lidar)
+      {
+        const LidarSpec ls = ClampLidarSpec(
+            inst.lidarChannels, inst.lidarSamples, inst.lidarVfovHalfDeg,
+            inst.lidarRate, inst.lidarRangeMin, inst.lidarRangeMax);
+        if (ls.channels != kLidarDefaultChannels ||
+            ls.samples != kLidarDefaultSamples ||
+            ls.vfovHalfDeg != kLidarDefaultVfovHalfDeg ||
+            ls.rate != kLidarDefaultRate ||
+            ls.rangeMin != kLidarDefaultRangeMin ||
+            ls.rangeMax != kLidarDefaultRangeMax)
+          ofs << "," << ls.channels << "," << ls.samples << ","
+              << ls.vfovHalfDeg << "," << ls.rate << ","
+              << ls.rangeMin << "," << ls.rangeMax;
+      }
       ofs << "\n";
     }
     ofs << "===END===\n\n";
@@ -5585,11 +5666,35 @@ bool ModelManager::ParseKSMFile(const std::string &_filepath,
           /// ★ 2026-09-26「Camera 规格用户自选」：**可选**追加 3 个字段
           ///   `,<宽>,<高>,<帧率>`。老 ksm 只有 8 个字段 ⇒ 走默认档（0 = 未指定）
           ///   ⇒ **向后兼容**，老资产无需迁移。
-          if (parts.size() >= 11)
+          ///
+          /// ★ 2026-12-12 SL-11 Phase 3：**按类型分流**。Lidar 的 6 个规格字段
+          ///   必须走自己的分支，不能沿用 Camera 的 parts[8..10]（否则线数会被
+          ///   误读成 camWidth）。Lidar 9~13 字段视为不完整 ⇒ 告警并走默认档。
+          if (inst.type == SensorType::Camera)
           {
-            inst.camWidth  = std::stoi(parts[8]);
-            inst.camHeight = std::stoi(parts[9]);
-            inst.camRate   = std::stod(parts[10]);
+            if (parts.size() >= 11)
+            {
+              inst.camWidth  = std::stoi(parts[8]);
+              inst.camHeight = std::stoi(parts[9]);
+              inst.camRate   = std::stod(parts[10]);
+            }
+          }
+          else if (inst.type == SensorType::Lidar)
+          {
+            if (parts.size() >= 14)
+            {
+              inst.lidarChannels    = std::stoi(parts[8]);
+              inst.lidarSamples     = std::stoi(parts[9]);
+              inst.lidarVfovHalfDeg = std::stod(parts[10]);
+              inst.lidarRate        = std::stod(parts[11]);
+              inst.lidarRangeMin    = std::stod(parts[12]);
+              inst.lidarRangeMax    = std::stod(parts[13]);
+            }
+            else if (parts.size() > 8)
+            {
+              std::cerr << "ParseKSMFile: Lidar 规格字段不完整（需要 14 字段，实际 "
+                        << parts.size() << "），按默认档处理: " << inst.name << std::endl;
+            }
           }
           _sensorCfg.instances.push_back(inst);
         }
