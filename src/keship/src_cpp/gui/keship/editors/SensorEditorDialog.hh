@@ -15,6 +15,7 @@
 #include <QPushButton>
 #include <QGroupBox>
 #include <QComboBox>
+#include <QSpinBox>
 #include <QFormLayout>
 
 #include "ModelManager.hh"
@@ -49,6 +50,9 @@ private:
   void updateCameraRows();
   /// 规格控件变化 → 重算并显示"预计成本"（含夹紧后的实际生效值回显）
   void onCameraSpecChanged();
+  /// ★ 2026-12-12 SL-11 Phase 3：仅 Lidar 时显示规格三行 + 成本/提示
+  void updateLidarRows();
+  void onLidarSpecChanged();
   QString autoName(keship::SensorType _type) const;
   Sensor3DInfo currentSensor3DInfo() const;
 
@@ -60,6 +64,14 @@ private:
     int    camWidth  = 0;
     int    camHeight = 0;
     double camRate   = 0.0;
+
+    /// ★ 2026-12-12 SL-11 Phase 3：Lidar 规格（仅 Lidar 有效）。0 = 默认档。
+    int    lidarChannels    = 0;
+    int    lidarSamples     = 0;
+    double lidarVfovHalfDeg = 0.0;
+    double lidarRate        = 0.0;
+    double lidarRangeMin    = 0.0;
+    double lidarRangeMax    = 0.0;
   };
   std::vector<InternalSensor> config_;
   QString modelName_;
@@ -77,6 +89,15 @@ private:
   QComboBox *camResCombo_  = nullptr;   ///< 分辨率档（表同 ModelManager.hh）
   QComboBox *camRateCombo_ = nullptr;   ///< 帧率档（表同 ModelManager.hh）
   QLabel    *camCostLabel_ = nullptr;   ///< 预计成本 ×N（含夹紧回显）
+  /// ★ 2026-12-12 SL-11 Phase 3：Lidar 规格三行（仅 Lidar 类型时可见）
+  QSpinBox       *lidarChanSpin_     = nullptr;  ///< 线数
+  QSpinBox       *lidarSampSpin_     = nullptr;  ///< 水平采样
+  QDoubleSpinBox *lidarVfovSpin_     = nullptr;  ///< 垂直半视场（deg）
+  QDoubleSpinBox *lidarRateSpin_     = nullptr;  ///< 更新率（Hz）
+  QDoubleSpinBox *lidarRangeMinSpin_ = nullptr;  ///< 量程 min（m）
+  QDoubleSpinBox *lidarRangeMaxSpin_ = nullptr;  ///< 量程 max（m）
+  QLabel         *lidarCostLabel_    = nullptr;  ///< 预计成本 ×N（含夹紧回显）
+  QLabel         *lidarHintLabel_    = nullptr;  ///< +1° 行 / 2D 成本提示
 
   bool isLoading_ = false;
   int selectedIdx_ = -1;
