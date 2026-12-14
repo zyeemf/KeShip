@@ -3,7 +3,7 @@
 # FATAL_ERROR：如果 CMake 版本低于 3.22.1，会导致 CMake 报错并停止构建
 cmake_minimum_required(VERSION 3.22.1 FATAL_ERROR)
 # 项目名称
-project(keship VERSION 0.2.3)
+project(keship VERSION 0.3.0)
 
 # 设置C++标准
 set(CMAKE_CXX_STANDARD 17)
