@@ -199,6 +199,52 @@ namespace keship
   CameraSpec ClampCameraSpec(int _w, int _h, double _rate,
                              bool *_outClamped = nullptr);
 
+  ///////////////////////////////////////////////////////////////////////////////
+  /// ★ 2026-12-12 SL-11 Phase 3：Lidar 规格用户自选（仅 GUI / ksm；控制面不改规格）
+  ///
+  /// 3D 策略：**无条件 3D** —— 所有 Lidar 默认按多线 3D 生成；
+  ///   `channels == 1` 时不写 `<vertical>`，退回单线 2D（唯一的 2D 模式）。
+  /// 规格逐实例保存在 SensorInstance / ksm 中；0 = 未指定 ⇒ 用默认档。
+  /// 夹紧同样只做**物理合法性**校验，不按成本降级；成本只在 GUI 提示。
+  ///////////////////////////////////////////////////////////////////////////////
+  constexpr int    kLidarDefaultChannels    = 16;
+  constexpr int    kLidarDefaultSamples     = 360;
+  constexpr double kLidarDefaultVfovHalfDeg = 15.0;
+  constexpr double kLidarDefaultRate        = 10.0;
+  constexpr double kLidarDefaultRangeMin    = 0.1;
+  constexpr double kLidarDefaultRangeMax    = 50.0;
+
+  constexpr int    kLidarMinChannels        = 1;
+  constexpr int    kLidarMaxChannels        = 64;
+  constexpr int    kLidarMinSamples         = 60;
+  constexpr int    kLidarMaxSamples         = 1440;
+  constexpr double kLidarMinVfovHalfDeg     = 0.5;
+  constexpr double kLidarMaxVfovHalfDeg     = 60.0;
+  constexpr double kLidarMinRate            = 1.0;
+  constexpr double kLidarMaxRate            = 30.0;
+  constexpr double kLidarMinRangeMin        = 0.05;
+  constexpr double kLidarMaxRangeMin        = 10.0;
+  constexpr double kLidarMinRangeMax        = 1.0;
+  constexpr double kLidarMaxRangeMax        = 200.0;
+
+  /// Lidar 实际生效规格
+  struct LidarSpec
+  {
+    int channels = kLidarDefaultChannels;
+    int samples = kLidarDefaultSamples;
+    double vfovHalfDeg = kLidarDefaultVfovHalfDeg;
+    double rate = kLidarDefaultRate;
+    double rangeMin = kLidarDefaultRangeMin;
+    double rangeMax = kLidarDefaultRangeMax;
+  };
+
+  /// 把用户给的 Lidar 规格夹到**物理合法**范围（只做合法性校验）。
+  /// 0 / 负值 = "未指定" ⇒ 用默认档；`channels == 1` 保留单线，不抬到默认 16。
+  /// @param _outClamped 非空时写回"是否被夹紧过"（GUI 据此提示）
+  LidarSpec ClampLidarSpec(int _channels, int _samples, double _vfovHalfDeg,
+                           double _rate, double _rangeMin, double _rangeMax,
+                           bool *_outClamped = nullptr);
+
   /// 单个传感器实例配置
   struct SensorInstance
   {
@@ -212,6 +258,16 @@ namespace keship
     int    camWidth  = 0;
     int    camHeight = 0;
     double camRate   = 0.0;
+
+    /// ★ 2026-12-12 SL-11 Phase 3：Lidar 规格（仅 SensorType::Lidar 有效）。
+    /// **0 = 未指定 ⇒ 用默认档**（kLidarDefault*）；channels=1 = 单线 2D。
+    /// 实际生效值一律经 ClampLidarSpec() 夹紧。
+    int    lidarChannels    = 0;
+    int    lidarSamples     = 0;
+    double lidarVfovHalfDeg = 0.0;
+    double lidarRate        = 0.0;
+    double lidarRangeMin    = 0.0;
+    double lidarRangeMax    = 0.0;
   };
 
   /// 传感器配置（GUI → ModelManager）
